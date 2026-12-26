@@ -1,0 +1,61 @@
+# 7. Dépannage
+
+[← NINA](06-nina.md) · [Lexique →](08-lexique.md)
+
+## Le programme ne démarre pas
+
+| Symptôme | Que faire |
+|---|---|
+| Le double-clic ouvre un éditeur de texte | clic droit → **Ouvrir avec** → **Python** ; ou `py CarteCielNEO.py` dans une fenêtre de commande ([installation](01-installation.md#étape-3--premier-lancement)) |
+| Une fenêtre noire apparaît et disparaît | lance le programme depuis une fenêtre de commande pour lire le message |
+| « Installation impossible » | vérifie la connexion internet, puis relance ; le texte de l'erreur est affiché |
+| « Ce programme demande Python 3.9 ou plus récent » | installe Python 3.12 |
+
+## La carte
+
+| Symptôme | Que faire |
+|---|---|
+| Aucune étoile | installe ASTAP et une base `.1476`, ou corrige le dossier dans **Réglages** |
+| « Gaia (introuvable) » | normal si tu n'as pas GRAPPA3E : les étoiles ASTAP sont utilisées |
+| Aucun astéroïde | bouton **Données** → télécharge MPCORB ; vérifie les cases et la magnitude limite du volet gauche |
+| Les positions semblent fausses | vérifie le lieu dans **Réglages**, clique sur **Maintenant**, mets l'heure du PC à jour, rafraîchis MPCORB |
+| La carte est trop chargée | baisse les magnitudes limites, décoche des rubriques, réduis **Densité** |
+| Tout est rouge | c'est le mode nuit : bouton **Nuit** |
+| La carte semble à l'envers | volet gauche → **Orientation** → *Nord en haut* ; vérifie **Inverser N/S** et **E/O** |
+| Un satellite de planète manque | il faut internet au moins une fois pour la période affichée |
+
+## Vitesse
+
+| Symptôme | Que faire |
+|---|---|
+| **● CPU** en rouge alors que tu as une carte NVIDIA | mets le pilote NVIDIA à jour ; efface le fichier `CarteCielNEO_donnees\cuda_refuse.txt` s'il existe, puis relance. Le message en bas de la carte indique la raison |
+| Tout est lent sans carte NVIDIA | baisse la magnitude limite des astéroïdes, décoche les satellites artificiels |
+
+## Champs
+
+| Symptôme | Que faire |
+|---|---|
+| Aucun champ proposé | mets **0** dans « Vitesse de », élargis la magnitude, baisse « Objets ≥ » ou « Hauteur utile » |
+
+## NINA
+
+| Symptôme | Que faire |
+|---|---|
+| « NINA : ports déjà pris » | ferme Cartes du Ciel et Stellarium, relance CarteCielNEO |
+| « Liaison NINA désactivée » | **Réglages** → coche **Répondre à NINA**, puis **Enregistrer** |
+| NINA : « Impossible de se connecter à … » | CarteCielNEO est-il ouvert ? Hôte `localhost`, port `3292` (Cartes du Ciel) ou `8090` (Stellarium) |
+| NINA : « Il n'y a aucun objet actuellement sélectionné » ou mauvaises coordonnées | clique d'abord sur un objet de la carte, puis réimporte |
+| La séquence a des points d'exclamation rouges | connecte la caméra, la monture et le focuser ; configure l'astrométrie |
+| La séquence attend sans rien faire | c'est prévu : elle attend la nuit, l'heure prévue ou qu'un champ monte assez haut |
+
+## Signaler un problème
+
+Ouvre un ticket dans l'onglet **Issues** du projet, avec :
+
+- ce que tu as fait, ce que tu attendais, ce qui s'est passé ;
+- le message d'erreur copié en entier ;
+- ta version de Windows et de Python, avec ou sans carte NVIDIA.
+
+> ⚠️ Cette page est **publique** : retire de tes copies d'écran et de tes messages ce qui ne doit pas l'être (adresse, position précise de chez toi, nom d'utilisateur dans les chemins de fichiers).
+
+[Lexique →](08-lexique.md)

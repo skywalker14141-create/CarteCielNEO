@@ -1,0 +1,4 @@
+# données téléchargées et réglages personnels
+CarteCielNEO_donnees/
+__pycache__/
+*.pyc
