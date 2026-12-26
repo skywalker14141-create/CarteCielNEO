@@ -43,7 +43,7 @@
 |---|---|
 | « NINA : ports déjà pris » | ferme Cartes du Ciel et Stellarium, relance CarteCielNEO |
 | « Liaison NINA désactivée » | **Réglages** → coche **Répondre à NINA**, puis **Enregistrer** |
-| NINA : « Impossible de se connecter à … » | CarteCielNEO est-il ouvert ? Hôte `localhost`, port `3292` (Cartes du Ciel) ou `8090` (Stellarium) |
+| NINA : « Impossible de se connecter à … » | CarteCielNEO est-il ouvert ? Hôte `localhost`, port `3292` (Cartes du Ciel) ou `8090` (Stellarium). Regarde bien le **numéro exact** : un port `3293` au lieu de `3292`, par exemple, suffit à faire refuser la connexion (**Options → Équipement → Planétarium**) |
 | NINA : « Il n'y a aucun objet actuellement sélectionné » ou mauvaises coordonnées | clique d'abord sur un objet de la carte, puis réimporte |
 | La séquence a des points d'exclamation rouges | connecte la caméra, la monture et le focuser ; configure l'astrométrie |
 | La séquence attend sans rien faire | c'est prévu : elle attend la nuit, l'heure prévue ou qu'un champ monte assez haut |

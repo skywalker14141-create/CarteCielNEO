@@ -33,10 +33,11 @@ Dans la fiche :
 
 - **AD** et **Déc** : sa position (les « coordonnées »).
 - **Hauteur, azimut** : où il est au-dessus de ton horizon. Une hauteur négative veut dire qu'il est sous l'horizon.
+- **Lever**, **Méridien**, **Coucher** : quand il apparaît, quand il est au plus haut (le meilleur moment pour le photographier) et quand il disparaît. Heures en TU.
 - **Magnitude** : son éclat. Plus le nombre est **grand**, plus il est **faible**.
 - **Mouvement** : sa vitesse sur le ciel, en secondes d'arc par minute.
 
-Le **rectangle** au centre de la carte est ce que ta caméra photographierait.
+Le **rectangle** au centre de la carte est ce que ta caméra photographierait ; la **petite croix** marque son centre.
 
 ## Exercice 2 : voyager dans le temps
 
@@ -61,5 +62,11 @@ Choisis le pas « 1 jour » et clique plusieurs fois sur ▶ : regarde Vesta se 
 Clique sur son **icône** en haut à gauche. Un second clic te ramène d'où tu venais.
 
 ![Jupiter avec deux satellites et leurs ombres](images/jupiter.png)
+
+La fiche d'une planète donne son **diamètre apparent** : la largeur sous laquelle tu la vois, en secondes d'arc (″).
+
+## Ce que le programme retient
+
+Zoom, endroit regardé, orientation, cases cochées, magnitudes limites, taille de la fenêtre : tout est enregistré en cours de route et retrouvé au lancement suivant. La carte s'ouvre toujours à l'**heure actuelle**.
 
 [La carte en détail →](03-la-carte.md)

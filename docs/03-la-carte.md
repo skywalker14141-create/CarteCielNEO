@@ -10,7 +10,7 @@
 | 2 | les icônes du Soleil, de la Lune et des planètes |
 | 3 | le volet d'affichage (bord gauche) |
 | 4 | la fiche de l'objet choisi (bord droit) |
-| 5 | le cadre du capteur : ce que verrait ta caméra |
+| 5 | le cadre du capteur : ce que verrait ta caméra, avec une petite croix au centre |
 | 6 | la boussole : où sont le nord et l'est |
 | 7 | la barre du bas : messages, nombre d'objets, CUDA ou CPU |
 
@@ -30,6 +30,8 @@
 | **NEOCP**, **Mes mesures**, **Champs** | ouvrent les tableaux du bas |
 | **Données**, **Réglages** | ouvrent les fenêtres correspondantes |
 
+**Zénith**, **Sud** et **Opposition** changent la direction regardée, pas le zoom : tu gardes le champ que tu avais.
+
 ## Le volet de gauche
 
 **Orientation de la carte**
@@ -43,13 +45,21 @@
 
 **Ciel** : étoiles, galaxies, amas et nébuleuses. Le curseur **Densité** montre plus ou moins d'étoiles. **Catalogue** choisit entre les étoiles ASTAP et Gaia (GRAPPA3E).
 
-**Repères** : noms, grille, horizon, constellations, écliptique, cadre du capteur, champs proposés.
+**Repères** : noms, grille, horizon, constellations, écliptique, champ du capteur (le cadre et sa croix centrale), champs proposés.
 
 **Monture et NINA** : voir [CarteCielNEO avec NINA](06-nina.md).
 
 ## La fiche de l'objet (volet de droite)
 
-Elle indique la position, la hauteur, la magnitude, la vitesse, la distance, et pour les astéroïdes l'orbite utilisée.
+Elle indique la position, la hauteur, les heures de lever, de passage au méridien et de coucher, la magnitude, la vitesse, la distance, et pour les astéroïdes l'orbite utilisée. Pour le Soleil, la Lune et les planètes, elle ajoute le **diamètre apparent** (pour Saturne, celui des anneaux entre parenthèses).
+
+### Lever, méridien, coucher
+
+- Les heures sont en **TU** ; la mention « le 27/12 » signale un autre jour que celui de la carte.
+- Si l'objet est levé, ce sont les heures du passage en cours ; sinon, celles du prochain.
+- Elles valent pour un **horizon plat**, réfraction comprise : ton fichier d'horizon (arbres, toit) n'est pas pris en compte ici. Pour le Soleil et la Lune, c'est le bord supérieur qui compte.
+- « ne se lève pas » : jamais visible depuis chez toi ; « ne se couche pas » : toujours au-dessus de l'horizon.
+- Pour un satellite artificiel, « Méridien » est remplacé par « Culmination » (le point le plus haut du passage).
 
 | Bouton | Effet |
 |---|---|

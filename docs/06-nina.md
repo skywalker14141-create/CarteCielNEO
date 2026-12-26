@@ -56,7 +56,7 @@ Dans NINA : **Options → Équipement**, cadre **Planétarium** :
 | Hôte | **localhost** |
 | Port | **3292** |
 
-Ce sont les valeurs d'origine de NINA : le plus souvent **il n'y a rien à changer**.
+Ce sont les valeurs d'origine de NINA : le plus souvent **il n'y a rien à changer**. Vérifie quand même le port : avec un autre numéro (`3293`…), NINA ne trouve pas la carte.
 
 ### 3. Fais l'essai (même sans matériel branché)
 

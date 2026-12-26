@@ -170,7 +170,7 @@ OpenGL.ERROR_CHECKING = False
 from OpenGL import GL
 from OpenGL.GL import shaders as GLS
 from jplephem.spk import SPK
-from PySide6.QtCore import (QDate, QDateTime, QEasingCurve, QLocale, QMetaObject, QObject, QPointF, QRectF, QSize, Qt, QThread, QTime, QTimer,
+from PySide6.QtCore import (QByteArray, QDate, QDateTime, QEasingCurve, QLocale, QMetaObject, QObject, QPointF, QRectF, QSize, Qt, QThread, QTime, QTimer,
                             QTimeZone, QVariantAnimation, Signal, Slot)
 from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut, QSurfaceFormat
 from PySide6.QtOpenGL import QOpenGLFramebufferObject
@@ -2920,6 +2920,7 @@ class Moteur(QObject):
         self.nuages = {}                                       # nom -> dict (NEOCP et candidats)
         self.affines = {}                                      # nom MPCORB -> Orbite JPL
         self.pistes = {}                                       # trajectoires denses des objets suivis
+        self._passage = None                                   # dernier lever / méridien / coucher calculé
         self.verrou = threading.RLock()
         self.memo = {}                                         # orbites déjà converties
         self.sel = None
@@ -3371,6 +3372,163 @@ class Moteur(QObject):
             return self._astro(o, rep)
         return None if c.vec is None else np.asarray(c.vec, float)
 
+    # -- lever, passage au méridien, coucher ------------------------------------------------------------
+    def passage(self, c, rep):
+        """lever, méridien et coucher de la cible : le passage en cours si elle est levée, sinon le prochain.
+        Horizon plat, réfraction de 34′ (aucune pour un satellite artificiel), bord supérieur pour le Soleil et
+        la Lune. Pour un satellite artificiel, le « méridien » est remplacé par le point le plus haut.
+        None si le calcul est impossible."""
+        s, t0 = self.rg.site, rep.utc
+        o = None if c.genre in ("sat", "pla", "satn") else self.orbite_de(c)
+        cle = (c.cle(), id(o), s.lat, s.lon, s.alt)
+        m = self._passage
+        if m is not None and m[0] == cle and m[1] <= t0 <= m[2]:
+            return m[3]
+        sat = c.genre == "sat"
+        t = t0 + (np.arange(-0.4, 1.2, 30 / 86400) if sat else np.arange(-1.05, 2.1, 10 / 1440))
+        calc = self._hauteurs(c, rep, o, float(t[0]), float(t[-1]))
+        if calc is None:
+            return None
+        f, h, H = calc(t)
+
+        def croise(k, i):
+            """instant où la grandeur i (0 : hauteur utile, 2 : angle horaire) change de signe entre t[k] et t[k+1]."""
+            u = np.linspace(t[k], t[k + 1], 41)
+            y = calc(u)[i]
+            j = np.where((y[:-1] <= 0) != (y[1:] <= 0))[0]
+            if not len(j):
+                return float(t[k])
+            j = int(j[0])
+            return float(u[j] - y[j] * (u[j + 1] - u[j]) / (y[j + 1] - y[j]))
+
+        up = f > 0
+        R = np.where(~up[:-1] & up[1:])[0]                     # levers
+        S = np.where(up[:-1] & ~up[1:])[0]                     # couchers
+        M = np.where((H[:-1] < 0) & (H[1:] >= 0) & (H[1:] - H[:-1] < 180))[0]    # passages au méridien supérieur
+        k0 = max(0, int(np.searchsorted(t, t0, side="right")) - 1)
+        p = dict(lever=None, mer=None, h_mer=None, coucher=None, toujours=False, jamais=False, sat=sat)
+        valide = (t0 - 0.25, t0 + 0.25)
+        kl = kc = None
+        if not up.any():
+            p["jamais"] = True
+        elif up.all():
+            p["toujours"] = True
+        else:
+            if calc(np.array([t0]))[0][0] > 0:                 # levée : le passage en cours
+                a, b = R[R <= k0], S[S >= k0]
+                kl = int(a[-1]) if len(a) else None
+                kc = int(b[0]) if len(b) else None
+            else:                                              # couchée : le prochain
+                a = R[R >= k0]
+                kl = int(a[0]) if len(a) else None
+                b = S[S > kl] if kl is not None else S[S >= k0]
+                kc = int(b[0]) if len(b) and kl is not None else None
+            if kl is not None:
+                p["lever"] = croise(kl, 0)
+            if kc is not None:
+                p["coucher"] = croise(kc, 0)
+            avant = S[S < (kl if kl is not None else k0)]
+            valide = (float(t[avant[-1] + 1]) if len(avant) else min(t0, p["lever"] or t0),
+                      p["coucher"] if p["coucher"] is not None else t0 + 0.25)
+        if not p["jamais"]:
+            d = p["lever"] if p["lever"] is not None else (t0 if p["toujours"] else t[0])
+            fin = p["coucher"] if p["coucher"] is not None else t[-1]
+            if sat:                                            # culmination : le point le plus haut du passage
+                i = np.where((t >= d) & (t <= fin))[0]
+                if len(i) and not p["toujours"]:
+                    k = int(i[np.argmax(h[i])])
+                    u = np.linspace(t[max(k - 1, 0)], t[min(k + 1, len(t) - 1)], 61)
+                    y = calc(u)[1]
+                    p["mer"], p["h_mer"] = float(u[np.argmax(y)]), float(y.max())
+            else:
+                k = [int(x) for x in M if d <= t[x + 1] and t[x] <= fin]
+                if k:
+                    k = k[0] if p["lever"] is not None or p["toujours"] else min(k, key=lambda x: abs(t[x] - fin + 0.25))
+                    p["mer"] = croise(k, 2)
+                    p["h_mer"] = float(calc(np.array([p["mer"]]))[1][0])
+        self._passage = (cle, valide[0], valide[1], p)
+        return p
+
+    def _hauteurs(self, c, rep, o, ta, tb):
+        """fonction qui donne, pour un tableau d'instants UTC compris entre ta et tb : (hauteur au-dessus du seuil
+        de lever, hauteur, angle horaire), en degrés. None si la position de la cible est inconnue."""
+        s = self.rg.site
+        dut1, tt0 = self.rg.get("dut1", 0.0) / 86400, rep.tt - rep.utc
+        la, lo = s.lat * DEG, s.lon * DEG
+        base = np.array([[-math.sin(lo), math.cos(lo), 0],     # est, nord, zénith dans le repère terrestre
+                         [-math.sin(la) * math.cos(lo), -math.sin(la) * math.sin(lo), math.cos(la)],
+                         [math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la)]])
+        rayon = 0.0
+
+        def tourne(w, a):
+            ca, sa = np.cos(a), np.sin(a)
+            return np.stack([ca * w[:, 0] + sa * w[:, 1], -sa * w[:, 0] + ca * w[:, 1], w[:, 2]], 1)
+
+        if c.genre == "sat":
+            arr = SatrecArray([self.sat.sats[c.idx]])
+
+            def topo(t):
+                j = np.floor(t)
+                e, r, _ = arr.sgp4(J2000 + j, t - j)
+                r = np.where((e[0] == 0)[:, None], r[0], np.nan)
+                return tourne(r, erfa.gmst82(J2000, t + dut1)) - s.xyz
+        else:
+            if c.genre in ("pla", "satn"):
+                decal = 0.0
+                if c.genre == "pla":
+                    i = NOMS_CORPS.index(c.nom)
+                    if c.nom in ("Soleil", "Lune"):
+                        rayon = RAYONS_KM[i]
+                else:                                          # satellite : sa planète, plus son écart du moment
+                    i = LUNES[c.idx][2]
+                    m, q = self.lune(c.idx, rep), self._planete(i, rep)
+                    if m is not None:
+                        decal = m["vec"] * m["delta"] - q["vec"] * q["delta"]
+
+                def icrs(t):
+                    T = utc_vers_tdb(t)
+                    terre = self.eph.pv(T)[0][:, TER]
+                    lt = np.linalg.norm(self.eph.pv(T)[0][:, i] - terre, axis=1) / C_AUJ
+                    return self.eph.pv(T - lt)[0][:, i] - terre + decal
+            elif o is not None:
+                a, b = utc_vers_tdb(ta) - 0.02, utc_vers_tdb(tb) + 0.02
+                if not self.table.couvre(a - 1, b + 1):
+                    return None
+                r, v = self.integ_ui.propage(o.r, o.v, o.ep, [a], tol=1e-12, ng=o.ng)
+                traj = TrajectoireDense(self.integ_ui.propage(r[0], v[0], a, [b], tol=1e-12, ng=o.ng, noeuds=True, hmax=0.5))
+
+                def icrs(t):
+                    T = utc_vers_tdb(t)
+                    terre = self.eph.pv(T)[0][:, TER]
+                    d = np.empty((len(t), 3))
+                    for k, x in enumerate(T):
+                        q, w = (z.reshape(3) for z in traj.pv(float(x)))
+                        d[k] = q - w * (np.linalg.norm(q - terre[k]) / C_AUJ) - terre[k]
+                    return d
+            elif c.vec is not None:                            # étoile, galaxie, point du ciel : à l'infini
+                fixe = np.asarray(c.vec, float) / np.linalg.norm(c.vec)
+
+                def icrs(t):
+                    return np.tile(fixe, (len(t), 1))
+            else:
+                return None
+            obs = 0.0 if c.genre not in ("pla", "satn") and o is None else s.xyz / AU_KM    # pas de parallaxe à l'infini
+
+            def topo(t):
+                g = erfa.gst06(J2000, t + dut1, J2000, t + tt0, rep.npb)
+                return tourne(icrs(t) @ rep.npb.T, g) - obs
+
+        def calc(t):
+            v = topo(np.atleast_1d(np.asarray(t, float)))
+            d = np.sqrt((v ** 2).sum(1))
+            h = np.arcsin(np.clip(v @ base[2] / d, -1, 1)) / DEG
+            H = (s.lon - np.arctan2(v[:, 1], v[:, 0]) / DEG + 180) % 360 - 180
+            h0 = 0.0 if c.genre == "sat" else -34 / 60
+            if rayon:
+                h0 = h0 - np.arcsin(rayon / (d * AU_KM)) / DEG
+            return h - h0, h, H
+        return calc
+
     def info(self, c, rep):
         d = self.vecteur(c, rep)
         if d is None:
@@ -3383,6 +3541,11 @@ class Moteur(QObject):
         ul = rep.P[LUN] - rep.obs
         s = {"ra": ra, "de": de, "vec": u, "alt": float(h), "az": float(az), "utc": rep.utc, "cible": c,
              "elong": float(ecart_sec(u, us / Rs)) / 3600, "lune": float(ecart_sec(u, ul / np.linalg.norm(ul))) / 3600}
+        try:
+            s["passage"] = self.passage(c, rep)
+        except Exception:                                      # la fiche reste affichée sans les heures
+            traceback.print_exc()
+            s["passage"] = None
         if not c.mobile:
             return s
         pas = 1.0 if c.genre == "sat" else 30.0
@@ -11095,12 +11258,12 @@ class Vue(QOpenGLWidget):
         r = math.hypot(self.width(), self.height()) / 2 / (2 * self.k)
         return min(2 * math.atan(r), math.pi)
 
-    def centre_horizon(self, az, haut, champ_min):
-        """place la carte vers un azimut et une hauteur, à l'heure affichée ; élargit le champ s'il est trop serré."""
+    def centre_horizon(self, az, haut):
+        """place la carte vers un azimut et une hauteur, à l'heure affichée, sans changer le zoom."""
         if self.res is None:
             return False
         a, h = az * DEG, haut * DEG
-        self.centre_sur(np.array([math.cos(h) * math.sin(a), math.cos(h) * math.cos(a), math.sin(h)]) @ self.res["rep"].enz, max(self.champ, champ_min))
+        self.centre_sur(np.array([math.cos(h) * math.sin(a), math.cos(h) * math.cos(a), math.sin(h)]) @ self.res["rep"].enz)
         self.az, self.alt = float(az), min(89.99, float(haut))  # au zénith, l'azimut calculé serait quelconque
         self.base_vue()
         self.update()
@@ -12074,6 +12237,7 @@ class Vue(QOpenGLWidget):
         rot = self.rg.get("rot", 0.0)
         if self.rg.get("c_cadre", True):
             self._cadre(p, self.f, "cadre", rot)
+            self._croix_cadre(p)
         t = self.telescope
         if t is not None:
             self._cadre(p, t["vec"], "monture", rot)
@@ -12081,6 +12245,18 @@ class Vue(QOpenGLWidget):
             if ok:
                 p.drawLine(QPointF(x - 7, y), QPointF(x + 7, y))
                 p.drawLine(QPointF(x, y - 7), QPointF(x, y + 7))
+
+    def _croix_cadre(self, p):
+        """petite croix au centre du champ de la caméra ; le milieu reste vide pour ne pas cacher l'objet visé."""
+        fo = self.rg.get("focale", 618.0)
+        demi = min(self.rg.get("cap_l", 36.0), self.rg.get("cap_h", 24.0)) / 2 / fo     # demi petit côté, en radians
+        r = min(9.0, 0.7 * demi / DEG / self.par_px())          # jamais plus grande que le cadre
+        if r < 3:
+            return
+        x, y, _ = self.projette(self.f)
+        p.setPen(QPen(self._coul("cadre"), 1.4))
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            p.drawLine(QPointF(x + dx * r / 3, y + dy * r / 3), QPointF(x + dx * r, y + dy * r))
 
     # -- identification ----------------------------------------------------------------------------------
     def objets_pres(self, u, ray_deg, n=60):
@@ -12313,8 +12489,9 @@ class Reglages:
             with open(self.f + ".tmp", "w", encoding="utf-8") as f:
                 json.dump(self.d, f, ensure_ascii=False, indent=1)
             os.replace(self.f + ".tmp", self.f)
+            return True
         except OSError:
-            pass
+            return False
 
     def maj_site(self):
         c = self.d.get("station")
@@ -12600,6 +12777,10 @@ class Fenetre(QMainWindow):
         self.vue = Vue(rg)
         self.vue.ra = float((280.46062 + 360.98564737 * self.utc + rg.site.lon) % 360)      # plein sud, à 40° de hauteur
         self.vue.de = float(max(-89.9, rg.site.lat - 50))
+        self.vue.champ = float(min(200.0, max(Vue.CHAMP_MIN, rg.get("champ", 90.0))))    # zoom de la dernière fois
+        self.depart_vue = rg.get("vue")                        # ["eq", AD, déc] ou ["hor", azimut, hauteur]
+        if self.depart_vue and self.depart_vue[0] == "eq":
+            self.vue.ra, self.vue.de = float(self.depart_vue[1]), float(self.depart_vue[2])
         self.vue.base_vue()
         self.depart = (self.vue.ra, self.vue.de, self.vue.champ)
         self.fond = QWidget()
@@ -12651,6 +12832,44 @@ class Fenetre(QMainWindow):
         if time.time() - (rg.get("tache_lue") or 0) > 3 * 86400:
             QTimer.singleShot(6000, self._tache_rouge)
         QTimer.singleShot(4000, self._verifie_age)
+        self._ecrit = None                                     # dernier contenu enregistré
+        self.t_memo = QTimer(self)                             # enregistre au fil de l'eau, pas seulement à la fermeture
+        self.t_memo.timeout.connect(self._memorise)
+        self.t_memo.start(3000)
+
+    def montre(self):
+        """ouvre la fenêtre comme elle était la dernière fois (agrandie au premier lancement)."""
+        g = self.rg.get("fen_geo")
+        if g:
+            self.restoreGeometry(QByteArray.fromBase64(g.encode("ascii")))
+        if self.rg.get("fen_plein", False):
+            self.b_ple.setChecked(True)
+        elif self.rg.get("fen_max", True):
+            self.showMaximized()
+        else:
+            self.showNormal()
+
+    def _memorise(self):
+        """garde sur le disque les réglages, le zoom, la vue et la fenêtre. Appelée toutes les 3 s et à la
+        fermeture : rien n'est perdu si la fenêtre noire de Python est fermée avant la carte."""
+        rg, vue = self.rg, self.vue
+        rg.met("champ", float(vue.champ))
+        if self.depart is None:                                # pas avant la première carte
+            rg.met("vue", ["hor", float(vue.az), float(vue.alt)] if vue.altaz else ["eq", float(vue.ra), float(vue.de)])
+        rg.met("pas", self.c_pas.currentIndex())
+        rg.met("vit", self.c_vit.currentIndex())
+        rg.met("eph_pas", self.e_pas.currentIndex())
+        rg.met("rot", self.s_rot.value())
+        if self.isVisible():
+            etat = self.windowState()
+            plein = bool(etat & Qt.WindowFullScreen)
+            rg.met("fen_plein", plein)
+            if not plein:
+                rg.met("fen_max", bool(etat & Qt.WindowMaximized))
+            rg.met("fen_geo", bytes(self.saveGeometry().toBase64()).decode("ascii"))
+        t = json.dumps(rg.d, sort_keys=True)
+        if t != self._ecrit and rg.sauve():
+            self._ecrit = t
 
     @staticmethod
     def maintenant():
@@ -12691,7 +12910,7 @@ class Fenetre(QMainWindow):
         self.c_pas = QComboBox()
         for n, s in PAS_T:
             self.c_pas.addItem(n, s)
-        self.c_pas.setCurrentIndex(3)
+        self.c_pas.setCurrentIndex(min(max(int(self.rg.get("pas", 3)), 0), len(PAS_T) - 1))
         self.c_pas.setMaximumWidth(100)
         self.c_pas.view().setMinimumWidth(120)
         b.addWidget(self.c_pas)
@@ -12702,7 +12921,7 @@ class Fenetre(QMainWindow):
         self.c_vit = QComboBox()
         for n, s in VITESSES:
             self.c_vit.addItem(n, s)
-        self.c_vit.setCurrentIndex(2)
+        self.c_vit.setCurrentIndex(min(max(int(self.rg.get("vit", 2)), 0), len(VITESSES) - 1))
         self.c_vit.setMaximumWidth(86)
         self.c_vit.view().setMinimumWidth(110)
         b.addWidget(self.c_vit)
@@ -13015,7 +13234,7 @@ class Fenetre(QMainWindow):
         self.e_pas = QComboBox()
         for n, m in (("1 min", 1), ("5 min", 5), ("10 min", 10), ("20 min", 20), ("30 min", 30), ("1 h", 60), ("1 jour", 1440)):
             self.e_pas.addItem(n, m)
-        self.e_pas.setCurrentIndex(4)
+        self.e_pas.setCurrentIndex(min(max(int(self.rg.get("eph_pas", 4)), 0), self.e_pas.count() - 1))
         h.addWidget(self.e_pas)
         for t, f, tip in (("Cette nuit", self._eph_nuit, "Du crépuscule à l'aube"), ("Calculer", self._calcule_eph, ""),
                           ("Tracer", self._trace_eph, "Dessine la trajectoire sur la carte"),
@@ -13234,9 +13453,15 @@ class Fenetre(QMainWindow):
         if not self.date.hasFocus() or self.direct or self.sens:
             self._date_affiche()
         self.vue.nouveau_resultat(r)
-        if self.depart is not None:                            # première carte : plein sud, sauf si on l'a déjà déplacée
+        if self.depart is not None:          # première carte : la vue de la dernière fois (sinon plein sud), sauf si déjà déplacée
             if self.sel is None and self.depart == (self.vue.ra, self.vue.de, self.vue.champ):
-                self.vue.centre_horizon(180, 40, self.vue.champ)
+                v = self.depart_vue
+                if not v:
+                    self.vue.centre_horizon(180, 40)
+                elif v[0] == "hor":
+                    self.vue.centre_horizon(v[1], v[2])
+                else:
+                    self.vue.centre_sur(radec_vec(v[1], v[2]))
             self.depart = None
         self._suit_trajets()
         self.icones.suit(self.vue, r)
@@ -13418,6 +13643,7 @@ class Fenetre(QMainWindow):
         L.append(("AD (J2000)", sexa(i["ra"] / 15, dec=3)))
         L.append(("Déc (J2000)", sexa(i["de"], True, 2, ("°", "′", "″"))))
         L.append(("Hauteur, azimut", f"{fr(i['alt'], 1)}°, {fr(i['az'], 1)}°"))
+        L += self._lignes_passage(i)
         if "mag" in i:
             L.append(("Magnitude", fr(i["mag"], 1)))
         elif c.donnees.get("mag") is not None:
@@ -13448,7 +13674,10 @@ class Fenetre(QMainWindow):
                 o = ouverture_anneaux(q["vec"], q["t"])
                 L.append(("Anneaux", f"ouverts de {fr(abs(o), 1)}°, face {'nord' if o > 0 else 'sud'}"))
         if "diam" in i:
-            L.append(("Diamètre apparent", f"{fr(i['diam'], 1)}″" if i["diam"] < 300 else f"{fr(i['diam'] / 60, 1)}′"))
+            x = f"{fr(i['diam'], 1)}″" if i["diam"] < 300 else f"{fr(i['diam'] / 60, 1)}′"
+            if c.genre == "pla" and c.nom == "Saturne":        # bord extérieur de l'anneau A : 136 775 km
+                x += f" (anneaux {fr(i['diam'] * 136775 / RAYONS_KM[SAT], 1)}″)"
+            L.append(("Diamètre apparent", x))
         if c.genre == "satn":
             x = i["sep"]
             L.append((f"Écart à {i['planete']}", (f"{fr(x, 1)}″" if x < 120 else f"{fr(x / 60, 1)}′") + f" vers {i['pa_pl']:.0f}°"))
@@ -13483,10 +13712,32 @@ class Fenetre(QMainWindow):
         self.l_obj.setText(f"<b style='font-size:16px'>{html.escape(c.nom)}</b><br><span style='color:{c1}'>{html.escape(t)}</span><table cellspacing=3>" +
                            "".join(f"<tr><td style='color:{c2}; padding-right:8px'>{a}</td><td>{html.escape(str(b))}</td></tr>" for a, b in L) + "</table>")
         self.vue.fiche = (c.nom, t, [x for x in L if x[0] in ("AD (J2000)", "Déc (J2000)", "Hauteur, azimut", "Magnitude", "Mouvement", "Distance",
-                                                                "Zone possible (90 %)", "Incertitude 3σ", "Situation")
+                                                                "Zone possible (90 %)", "Incertitude 3σ", "Situation",
+                                                                "Lever", "Méridien", "Culmination", "Coucher", "Lever, coucher",
+                                                                "Diamètre apparent")
                                                  or x[0].startswith("Écart à") or x[0] in {v[0] for v in LUNES.values()}])
         self.cible.fixe(c.nom, i["ra"], i["de"])
         self._etat_nina()
+
+    def _lignes_passage(self, i):
+        """lignes Lever / Méridien / Coucher de la fiche."""
+        p = i.get("passage")
+        if not p:
+            return []
+        jour = date_utc(i["utc"]).date()
+
+        def hm(u):
+            if u is None:
+                return "—"
+            d = date_utc(u + 30 / 86400)
+            return f"{d:%H:%M} TU" + ("" if d.date() == jour else f" le {d:%d/%m}")
+        if p["jamais"]:
+            return [("Lever, coucher", "ne se lève pas")]
+        nom = "Culmination" if p["sat"] else "Méridien"
+        mer = [(nom, f"{hm(p['mer'])}, à {p['h_mer']:.0f}°")] if p["mer"] is not None else []
+        if p["toujours"]:
+            return [("Lever, coucher", "ne se couche pas")] + mer
+        return [("Lever", hm(p["lever"]))] + mer + [("Coucher", hm(p["coucher"]))]
 
     def _survol(self, u):
         ra, de, _ = vec_radec(u)
@@ -13544,18 +13795,18 @@ class Fenetre(QMainWindow):
             self.rg.met("suivre", False)
             self.bo["suivre"].setChecked(False)
         u = -np.asarray(q["vec"], float)
-        self.vue.centre_sur(u, max(self.vue.champ, 90.0))
+        self.vue.centre_sur(u)
         ra, de, _ = vec_radec(u)
         h = float(self.vue.res["rep"].altaz(u)[0])
         self._message(f"Opposition : AD {sexa(float(ra) / 15, dec=0)}, déc {sexa(float(de), True, 0, ('°', '′', '″'))}, "
                       + (f"hauteur {fr(h, 0)}°" if h > 0 else f"sous l'horizon ({fr(h, 0)}°)"))
 
     def _vers(self, az, haut):
-        """boutons Zénith et Sud. L'orientation choisie ne change pas ; un champ serré passe à 90°."""
+        """boutons Zénith et Sud. L'orientation et le zoom ne changent pas."""
         if self.rg.get("suivre", False):                       # sinon la carte reviendrait aussitôt sur l'objet
             self.rg.met("suivre", False)
             self.bo["suivre"].setChecked(False)
-        self.vue.centre_horizon(az, haut, 90.0)
+        self.vue.centre_horizon(az, haut)
 
     def _suivre(self):
         self.rg.met("suivre", self.bo["suivre"].isChecked())
@@ -14909,7 +15160,8 @@ class Fenetre(QMainWindow):
 
     def closeEvent(self, e):
         self.stop_champs = True
-        self.rg.sauve()
+        self.t_memo.stop()
+        self._memorise()
         self.tic.stop()
         self.mot.arret = True
         if self.monture:
@@ -14947,7 +15199,7 @@ def principal():
         d = b                                                  # programme lancé d'un autre dossier : mêmes réglages et catalogues
     rg = Reglages(os.environ.get("CARTECIEL_DONNEES") or d)
     w = Fenetre(rg)
-    w.showMaximized() if "--fenetre" not in sys.argv else w.show()
+    w.montre() if "--fenetre" not in sys.argv else w.show()
     return app, w
 
 
