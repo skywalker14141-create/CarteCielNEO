@@ -26,11 +26,19 @@
 | **Zénith** | regarde juste au-dessus de toi |
 | **Sud** | plein sud, à 40° de hauteur |
 | **Opposition** | le point opposé au Soleil |
+| **Champ caméra** | zoome sur ce que verra ta caméra ([détails](#champ-caméra)) |
+| **⌖ NINA** | la carte suit la monture de NINA ([détails](06-nina.md#le-bouton--nina--la-carte-suit-la-monture)) |
 | **Nuit** | tout l'écran passe en rouge pour garder les yeux habitués à l'obscurité |
 | **NEOCP**, **Mes mesures**, **Champs** | ouvrent les tableaux du bas |
 | **Données**, **Réglages** | ouvrent les fenêtres correspondantes |
 
 **Zénith**, **Sud** et **Opposition** changent la direction regardée, pas le zoom : tu gardes le champ que tu avais.
+
+La recherche d'une planète ou d'un candidat NEOCP garde aussi ton zoom. La recherche d'un autre objet (astéroïde, comète, étoile, galaxie…) resserre le champ à 12° s'il est plus large (0,3° pour un satellite de planète).
+
+### Champ caméra
+
+Un clic zoome pour que le cadre du capteur, tel qu'il est orienté, remplisse presque la hauteur de la carte. Le centre ne bouge pas. Un second clic revient au zoom d'avant. La case **Champ du capteur** se coche toute seule. La taille du cadre vient de la **Focale** et du **Capteur** des Réglages.
 
 ## Le volet de gauche
 
@@ -95,7 +103,7 @@ Choisis le début, la fin et le pas, puis **Calculer**. **Cette nuit** remplit l
 
 La *NEO Confirmation Page* du Minor Planet Center liste les objets tout juste découverts qui attendent confirmation. Clique sur **Actualiser** (internet nécessaire).
 
-Comme leur orbite est incertaine, le programme dessine **un nuage de positions possibles** et indique le rayon de la zone où ils se trouvent probablement. Les filtres en haut du tableau écartent les candidats hors de portée : part des orbites dans ton champ, magnitude, nombre de mesures, ancienneté, score, hauteur.
+Un **double-clic** sur un candidat amène la carte sur lui **en gardant ton zoom**. Comme leur orbite est incertaine, le programme dessine **un nuage de positions possibles** et indique le rayon de la zone où ils se trouvent probablement. Les filtres en haut du tableau écartent les candidats hors de portée : part des orbites dans ton champ, magnitude, nombre de mesures, ancienneté, score, hauteur.
 
 ### Mes candidats
 

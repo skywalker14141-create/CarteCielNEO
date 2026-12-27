@@ -10,6 +10,7 @@ flowchart LR
   C -- "B. fichier séquence .json" --> N
   N --> M["monture, caméra, focuser"]
   C -. "C. pointage ASCOM (facultatif)" .-> M
+  N -. "D. position de la monture" .-> C
 ```
 
 | Méthode | Pour quoi | Difficulté |
@@ -17,6 +18,7 @@ flowchart LR
 | [A. Envoyer une cible](#méthode-a--envoyer-une-cible) | viser un objet tout de suite | facile |
 | [B. Séquence de nuit](#méthode-b--toute-la-nuit-en-automatique) | photographier plusieurs champs sans rester devant | moyenne |
 | [C. Monture depuis la carte](#piloter-la-monture-depuis-la-carte-facultatif) | déplacer la monture à la main | à manier avec prudence |
+| [D. Bouton ⌖ NINA](#le-bouton--nina--la-carte-suit-la-monture) | voir sur la carte où pointe NINA | facile |
 
 > ℹ️ Les noms des menus ci-dessous sont ceux de la version française de **NINA 3.3**, relevés dans son code source. Sur une autre version ou en anglais, ils peuvent différer un peu. La liaison n'a pas encore été essayée avec un NINA réel : si quelque chose ne correspond pas, signale-le dans l'onglet *Issues*.
 
@@ -170,6 +172,28 @@ Elle ne contient **ni guidage, ni retournement au méridien, ni changement de fi
 - **filtre** : place le bon filtre avant de démarrer (ou ajoute l'instruction de changement de filtre) ;
 - **gain et offset** : ce sont les valeurs par défaut de ta caméra dans NINA ;
 - **rotation** : « Déplacer et centrer » ne fait pas tourner la caméra. Voir l'astuce 7.
+
+---
+
+## Le bouton ⌖ NINA : la carte suit la monture
+
+1. Dans NINA, connecte ta monture (onglet **Équipement**).
+2. Dans CarteCielNEO, clique sur **⌖ NINA** (barre du haut). Le bouton reste enfoncé, la carte va sur le point visé par la monture et **y reste** : quand NINA pointe un autre champ, la carte suit. Ton zoom ne change pas (avec **Champ caméra**, tu vois ton champ).
+3. Un **second clic** libère la carte : tu vas où tu veux.
+
+Tout ce qui demande d'aller ailleurs libère aussi la carte : **Zénith**, **Sud**, **Opposition**, une recherche, **Centrer**, **Suivre**, un double-clic dans un tableau. Ce bouton ne fait que **lire** la position : il ne déplace pas la monture.
+
+**D'où vient la position ?** Le programme essaie dans cet ordre :
+
+| Source | Condition |
+|---|---|
+| l'extension **Alpaca** de NINA | installée (onglet **Plugins** de NINA) et active sur ce PC, port 32330 |
+| le pilote ASCOM de la monture choisie dans NINA | lu dans ton profil NINA |
+| le pilote choisi dans **Monture et NINA** | après l'avoir choisi dans la liste |
+
+Si tu lis **« la monture n'est pas connectée dans NINA »**, connecte-la puis reclique. Avec un pilote ASCOM, il doit accepter deux programmes à la fois (astuce 14).
+
+> ℹ️ Ce bouton a été essayé avec une imitation du serveur Alpaca, pas encore avec NINA et une vraie monture.
 
 ---
 

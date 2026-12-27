@@ -77,7 +77,7 @@ Détails dans [les données](04-donnees.md#les-étoiles).
 Si ton PC a une carte NVIDIA avec un pilote à jour, le programme installe aussi **CUDA** au premier lancement. En bas à droite de la carte :
 
 - 🟢 **CUDA** : le calcul se fait sur la carte graphique.
-- 🔴 **CPU** : il se fait sur le processeur. Tout marche, mais plus lentement.
+- 🔴 **CPU** : il se fait sur le processeur. Tout marche, mais plus lentement. Si ton PC a une carte NVIDIA, voir [Réparer CUDA](07-depannage.md#réparer-cuda).
 
 ## Mettre à jour ou désinstaller
 

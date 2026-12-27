@@ -14,6 +14,7 @@ Le programme est en français, tient dans **un seul fichier** (`CarteCielNEO.py`
 
 - Voir **les astéroïdes, les comètes et les satellites artificiels** à leur place, à la date que tu veux.
 - **Envoyer une cible à NINA** sans recopier de coordonnées.
+- **Suivre sur la carte la monture de NINA** d'un clic (bouton ⌖ NINA), et zoomer sur le **champ de la caméra**.
 - Trouver **les champs où photographier plusieurs astéroïdes à la fois** et générer la **séquence NINA** de la nuit.
 - Suivre les **candidats NEOCP** du Minor Planet Center et tes propres découvertes.
 - Calculer des **éphémérides** et les comparer au JPL.

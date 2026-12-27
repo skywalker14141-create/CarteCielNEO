@@ -18,16 +18,46 @@ import subprocess
 import sys
 
 
-def _cuda_version():
-    """version majeure de CUDA acceptée par le pilote NVIDIA, ou None."""
+PAQUETS_CUDA = {13: ["cupy-cuda13x", "nvidia-cuda-nvrtc", "nvidia-cuda-runtime"],
+                12: ["cupy-cuda12x", "nvidia-cuda-nvrtc-cu12", "nvidia-cuda-runtime-cu12"]}
+
+
+def _nvidia_smi():
+    """chemin de nvidia-smi, même quand Windows ne le trouve pas tout seul."""
+    import shutil
+    x = shutil.which("nvidia-smi")
+    if x:
+        return x
+    for x in (os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe"),
+              os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe")):
+        if os.path.isfile(x):
+            return x
+    return "nvidia-smi"
+
+
+def _pilote():
+    """ce que le pilote NVIDIA annonce : dict(carte, pilote, cuda=(majeur, mineur)), ou None s'il ne répond pas."""
+    import re
+
+    def lance(*a):
+        return subprocess.run([_nvidia_smi(), *a], capture_output=True, timeout=30,
+                              creationflags=0x08000000 if os.name == "nt" else 0).stdout.decode("latin-1", "replace")
     try:
-        o = subprocess.run(["nvidia-smi"], capture_output=True, timeout=30,
-                           creationflags=0x08000000 if os.name == "nt" else 0).stdout.decode("latin-1", "replace")
-        import re
-        m = re.search(r"CUDA[^:]*Version:\s*(\d+)\.", o)
-        return int(m[1]) if m else None
+        m = re.search(r"CUDA[^:]*Version:\s*(\d+)\.(\d+)", lance())
+        if not m:
+            return None
+        q = lance("--query-gpu=name,driver_version", "--format=csv,noheader").strip().splitlines()
+        nom, pil = q[0].rsplit(",", 1) if q and "," in q[0] else ("?", "?")
+        return dict(carte=nom.strip(), pilote=pil.strip(), cuda=(int(m[1]), int(m[2])))
     except Exception:
         return None
+
+
+def _variante(cuda, python):
+    """version de CUDA à installer (13 ou 12) ; None si le pilote est trop ancien."""
+    if cuda >= 13 and tuple(python[:2]) >= (3, 11):
+        return 13
+    return 12 if cuda >= 12 else None
 
 
 def _manquants():
@@ -44,11 +74,10 @@ def _manquants():
     r = [p for m, p in l if absent(m)]
     g = []
     if absent("cupy"):
-        v = _cuda_version()
-        if v is not None and v >= 13 and sys.version_info >= (3, 11):
-            g = ["cupy-cuda13x", "nvidia-cuda-nvrtc", "nvidia-cuda-runtime"]
-        elif v is not None and v >= 12:
-            g = ["cupy-cuda12x", "nvidia-cuda-nvrtc-cu12", "nvidia-cuda-runtime-cu12"]
+        p = _pilote()
+        v = _variante(p["cuda"][0], sys.version_info) if p else None
+        if v:
+            g = PAQUETS_CUDA[v]
     return r, g
 
 
@@ -134,8 +163,194 @@ def _installe():
     sys.exit(subprocess.call([sys.executable, os.path.abspath(__file__)] + sys.argv[1:]))
 
 
+# ---------------------------------------------------------------------------- réparation du calcul CUDA
+_ICI = os.path.dirname(os.path.abspath(__file__))
+
+
+def _python_console():
+    """python.exe, même si le programme a été lancé par pythonw.exe (sans fenêtre noire)."""
+    c = os.path.join(os.path.dirname(sys.executable), "python.exe")
+    return c if os.path.basename(sys.executable).lower() == "pythonw.exe" and os.path.isfile(c) else sys.executable
+
+
+def _paquets_cuda():
+    """paquets CuPy et NVIDIA installés : {nom: version}."""
+    from importlib import metadata
+    r = {}
+    for d in metadata.distributions():
+        n = (d.metadata["Name"] or "").lower().replace("_", "-")
+        if n == "cupy" or n.startswith(("cupy-", "nvidia-cuda-nvrtc", "nvidia-cuda-runtime")):
+            r[n] = d.version
+    return r
+
+
+def _plan_cuda(cuda, python, paquets):
+    """(à désinstaller, à installer, explication) ; (None, None, explication) si le programme ne peut rien faire."""
+    v = _variante(cuda, python)
+    if v is None:
+        return None, None, ("Le pilote NVIDIA est trop ancien. Installe la dernière version depuis https://www.nvidia.com/fr-fr/drivers/ ,\n"
+                            "redémarre le PC, puis relance CarteCielNEO.")
+    cupy = sorted(n for n in paquets if n == "cupy" or n.startswith("cupy-cuda"))
+    if len(cupy) == 1 and cupy[0] in ("cupy-cuda12x", "cupy-cuda13x"):
+        w = int(cupy[0][9:11])
+        if w <= cuda and int(paquets[cupy[0]].split(".")[0]) >= 13:
+            return [], PAQUETS_CUDA[w][1:], f"CuPy est déjà là ({cupy[0]}) : on le garde et on ajoute ou met à jour les deux bibliothèques NVIDIA."
+    if not cupy:
+        return [], PAQUETS_CUDA[v], "CuPy, qui fait le calcul sur la carte, n'est pas installé."
+    return cupy, PAQUETS_CUDA[v], "La version de CuPy installée ne convient pas à ce pilote, ou il y en a plusieurs : on la remplace."
+
+
+def _essai_cuda_a_part():
+    """essaie le calcul du programme sur la carte, dans un Python neuf : (réussi, texte)."""
+    try:
+        p = subprocess.run([_python_console(), os.path.abspath(__file__), "--essai-cuda"], capture_output=True, timeout=900,
+                           env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+        o = p.stdout.decode("utf-8", "replace").strip() or p.stderr.decode("utf-8", "replace").strip()
+        return p.returncode == 0, o[-900:] or f"arrêt sans message (code {p.returncode})"
+    except Exception as e:
+        return False, f"{type(e).__name__} : {e}"
+
+
+def _pip(*a):
+    """lance pip en montrant ce qu'il fait : (code de retour, dernières lignes)."""
+    p = subprocess.Popen([_python_console(), "-m", "pip", *a, "--disable-pip-version-check"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    q = []
+    for x in p.stdout:
+        x = x.decode("utf-8", "replace").rstrip()
+        print(x)
+        q.append(x)
+    return p.wait(), q
+
+
+def _applique(enlever, mettre, dit, oui):
+    import tempfile
+    dit()
+    if enlever:
+        dit("À désinstaller : " + ", ".join(enlever))
+    dit("À installer : " + ", ".join(mettre) + "   (quelques centaines de Mo au plus, connexion internet nécessaire)")
+    if enlever:
+        dit("Tes autres programmes Python qui utilisent CuPy se serviront aussi de la nouvelle version.")
+    if not oui("Continuer"):
+        return False, "réparation annulée"
+
+    def echec(q):
+        dit("L'installation a échoué :")
+        for x in q[-6:]:
+            dit("  " + x)
+        if any("Long Path" in x for x in q):
+            dit("Windows refuse les chemins longs : active « Long Paths » (cherche « Enable Windows long paths ») puis recommence.")
+        return False, "installation impossible"
+
+    reseau = ["--timeout", "60", "--retries", "10"]
+    with tempfile.TemporaryDirectory() as t:
+        source = []
+        if enlever:                                   # on télécharge tout avant de toucher à quoi que ce soit
+            c, q = _pip("download", "-d", t, *reseau, *mettre)
+            if c:
+                return echec(q)
+            source = ["--no-index", "--find-links", t]
+            c, q = _pip("uninstall", "-y", *enlever)
+            if c:
+                return echec(q)
+        c, q = _pip("install", "--upgrade", *reseau, *source, *mettre)
+        if c:
+            return echec(q)
+    ok, texte = _essai_cuda_a_part()
+    dit("Essai : " + ("réussi" if ok else "ÉCHEC : " + texte))
+    return ok, texte
+
+
+def _repare_cuda(demande=input):
+    """diagnostic puis réparation, dans la fenêtre noire ; rien n'est installé sans un « O ». Rend True si CUDA marche."""
+    import json
+    journal = []
+
+    def dit(t=""):
+        print(t)
+        journal.append(t)
+
+    def oui(q):
+        r = demande(f"{q} ? Tape O (oui) ou N (non), puis Entrée : ").strip().lower()
+        journal.append(f"{q} ? {r}")
+        return r.startswith("o")
+
+    dit("CarteCielNEO : calcul sur la carte NVIDIA")
+    p, paquets = _pilote(), _paquets_cuda()
+    dit(f"Python {sys.version.split()[0]} ({sys.executable})")
+    dit("Pilote : " + (f"{p['carte']}, version {p['pilote']}, CUDA {p['cuda'][0]}.{p['cuda'][1]}" if p else "aucune réponse de nvidia-smi"))
+    dit("Paquets installés : " + (", ".join(f"{k} {v}" for k, v in sorted(paquets.items())) or "aucun paquet CuPy"))
+    for k in ("CUDA_PATH", "CUDA_VISIBLE_DEVICES"):
+        if k in os.environ:
+            dit(f"{k} = {os.environ[k]}")
+    marque = os.path.join(_ICI, "CarteCielNEO_donnees", "cuda_refuse.txt")
+    if os.path.exists(marque):
+        with open(marque, encoding="utf-8", errors="replace") as f:
+            dit("Une installation précédente avait échoué :\n" + f.read()[-600:])
+    dit("Essai en cours (jusqu'à une minute)…")
+    ok, texte = _essai_cuda_a_part()
+    if not ok:
+        dit("Essai : ÉCHEC : " + texte)
+        if p is None:
+            dit("Windows ne voit pas de pilote NVIDIA. Installe-le depuis https://www.nvidia.com/fr-fr/drivers/ , redémarre, puis recommence.")
+        else:
+            enlever, mettre, pourquoi = _plan_cuda(p["cuda"][0], sys.version_info, paquets)
+            dit(pourquoi)
+            if mettre:
+                ok, texte = _applique(enlever, mettre, dit, oui)
+                v = _variante(p["cuda"][0], sys.version_info)
+                complet = sorted(n for n in _paquets_cuda() if n == "cupy" or n.startswith("cupy-cuda"))
+                if not ok and texte != "réparation annulée" and not enlever and any(n in paquets for n in complet):
+                    dit("Cela ne suffit pas : on peut réinstaller CuPy entièrement.")
+                    ok, texte = _applique(complet, PAQUETS_CUDA[v], dit, oui)
+                if not ok and any(x in texte.upper() for x in ("PTX", "TOOLCHAIN", "INVALID_IMAGE", "NO_BINARY")):
+                    dit("Les bibliothèques sont plus récentes que le pilote : on prend celles de son niveau (ou mets le pilote à jour).")
+                    m, n = p["cuda"]
+                    w = 13 if "cupy-cuda13x" in _paquets_cuda() else 12
+                    ok, texte = _applique([], [f"{x}<{w}.{n + 1 if m == w else 99}" for x in PAQUETS_CUDA[w][1:]], dit, oui)
+    if ok:
+        dit("\nCUDA fonctionne : " + texte.replace("OK ", "", 1))
+        try:
+            if os.path.exists(marque):
+                os.remove(marque)
+            f = os.path.join(os.environ.get("CARTECIEL_DONNEES") or os.path.join(_ICI, "CarteCielNEO_donnees"), "reglages.json")
+            with open(f, encoding="utf-8") as g:
+                d = json.load(g)
+            if d.get("forcer_cpu") and oui("La case « Ne pas utiliser CUDA » est cochée dans les réglages. La décocher"):
+                d["forcer_cpu"] = False
+                with open(f, "w", encoding="utf-8") as g:
+                    json.dump(d, g, ensure_ascii=False, indent=1)
+        except (OSError, ValueError):
+            pass
+    else:
+        dit("\nCUDA ne fonctionne pas encore. Le détail est dans le fichier rapport_CUDA.txt.")
+    try:
+        r = os.path.join(_ICI, "rapport_CUDA.txt")
+        with open(r, "w", encoding="utf-8-sig") as f:
+            f.write("\n".join(journal) + "\n")
+        print(f"\nRapport enregistré : {r}")
+    except OSError:
+        pass
+    return ok
+
+
 if __name__ == "__main__":
-    _installe()
+    if "--reparer-cuda" in sys.argv:
+        try:
+            i = sys.argv.index("--reparer-cuda")
+            if len(sys.argv) > i + 1 and os.name == "nt":      # attend que la carte soit fermée
+                import ctypes
+                h = ctypes.windll.kernel32.OpenProcess(0x00100000, False, int(sys.argv[i + 1]))
+                if h:
+                    ctypes.windll.kernel32.WaitForSingleObject(h, 60000)
+                    ctypes.windll.kernel32.CloseHandle(h)
+            _repare_cuda()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        input("\nAppuie sur Entrée pour relancer CarteCielNEO.")
+        sys.exit(subprocess.call([sys.executable, os.path.abspath(__file__)]))
+    if "--essai-cuda" not in sys.argv:
+        _installe()
 
 import collections
 import csv
@@ -1245,6 +1460,21 @@ extern "C" __global__ void dop(int N,const D* R,const D* V,const D* T0,const D* 
   }
 }
 """
+
+if __name__ == "__main__" and "--essai-cuda" in sys.argv:          # utilisé par la réparation
+    try:
+        import cupy
+        if cupy.cuda.runtime.getDeviceCount() < 1:
+            raise RuntimeError("aucune carte CUDA détectée")
+        _m = cupy.RawModule(code=SRC_CUDA, options=("-std=c++14",))
+        for _k in ("avance", "positions", "dop"):
+            _m.get_function(_k)
+        print("OK " + cupy.cuda.runtime.getDeviceProperties(0)["name"].decode())
+        sys.exit(0)
+    except Exception as e:
+        print(f"{type(e).__name__} : {e}")
+        sys.exit(2)
+
 
 
 class Calcul:
@@ -2643,6 +2873,75 @@ def astrometrique_depuis_apparent(rep, u):
     w = rep.npb.T @ u
     x = w - rep.vobs / C_AUJ
     return x / np.linalg.norm(x)
+
+
+SANS_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # pour parler à ce PC même
+
+
+class AlpacaNINA:
+    """monture de NINA vue par son extension « Alpaca » ; mêmes noms qu'un pilote ASCOM, pour la classe Monture."""
+    Name = "Monture de NINA"
+    Connected = property(lambda self: True, lambda self, v: None)     # la carte ne connecte ni ne coupe rien dans NINA
+
+    def __init__(self, base, numero):
+        self.url, self.n = f"{base}/api/v1/telescope/{numero}/", 0
+
+    def _appel(self, nom, envoi=None):
+        self.n += 1
+        ids = {"ClientID": 4214, "ClientTransactionID": self.n}
+        if envoi is None:
+            q = urllib.request.Request(self.url + nom + "?" + urllib.parse.urlencode(ids))
+        else:
+            q = urllib.request.Request(self.url + nom, urllib.parse.urlencode({**envoi, **ids}).encode(), method="PUT")
+        with SANS_PROXY.open(q, timeout=3) as r:
+            d = json.load(r)
+        if d.get("ErrorNumber"):
+            if d["ErrorNumber"] == 0x407:
+                raise RuntimeError("la monture n'est pas connectée dans NINA")
+            raise RuntimeError(d.get("ErrorMessage") or f"erreur {d['ErrorNumber']}")
+        return d.get("Value")
+
+    RightAscension = property(lambda self: float(self._appel("rightascension")))
+    Declination = property(lambda self: float(self._appel("declination")))
+    EquatorialSystem = property(lambda self: int(self._appel("equatorialsystem")))
+    Slewing = property(lambda self: bool(self._appel("slewing")))
+    AtPark = property(lambda self: bool(self._appel("atpark")))
+    Tracking = property(lambda self: bool(self._appel("tracking")), lambda self, v: self._appel("tracking", {"Tracking": bool(v)}))
+
+    def SlewToCoordinatesAsync(self, ra, de):
+        self._appel("slewtocoordinatesasync", {"RightAscension": ra, "Declination": de})
+
+    def AbortSlew(self):
+        self._appel("abortslew", {})
+
+
+def alpaca_de_nina(base="http://127.0.0.1:32330"):
+    """AlpacaNINA si NINA publie sa monture sur ce PC, sinon None."""
+    try:
+        with SANS_PROXY.open(base + "/management/v1/configureddevices", timeout=1.5) as r:
+            for x in json.load(r)["Value"]:                    # 32330 : port de l'extension de NINA
+                if str(x.get("DeviceType", "")).lower() == "telescope":
+                    return AlpacaNINA(base, int(x["DeviceNumber"]))
+    except Exception:
+        pass
+    return None
+
+
+def pilote_monture_de_nina(dossier=None):
+    """nom ASCOM de la monture choisie dans le dernier profil NINA utilisé, ou None."""
+    import xml.etree.ElementTree as ET
+    d = dossier or os.path.join(os.environ.get("LOCALAPPDATA", ""), "NINA", "Profiles")
+    try:
+        l = [os.path.join(d, x) for x in os.listdir(d) if x.endswith(".profile")]
+        f = max((x for x in l if os.path.getsize(x)), key=os.path.getmtime)
+        for el in ET.parse(f).getroot():
+            if el.tag.split("}")[-1] == "TelescopeSettings":
+                for c in el:
+                    if c.tag.split("}")[-1] == "Id" and re.fullmatch(r"[A-Za-z]\w*(\.\w+)+", c.text or ""):
+                        return c.text
+    except Exception:
+        pass
+    return None
 
 
 class Monture(threading.Thread):
@@ -12246,6 +12545,21 @@ class Vue(QOpenGLWidget):
                 p.drawLine(QPointF(x - 7, y), QPointF(x + 7, y))
                 p.drawLine(QPointF(x, y - 7), QPointF(x, y + 7))
 
+    def champ_camera(self):
+        """champ de la carte (en degrés, en hauteur) où le cadre du capteur occupe presque tout l'écran."""
+        fo = self.rg.get("focale", 618.0)
+        a, b = self.rg.get("cap_l", 36.0) / 2 / fo, self.rg.get("cap_h", 24.0) / 2 / fo
+        ra, de, _ = vec_radec(self.f)
+        e = np.array([-math.sin(ra * DEG), math.cos(ra * DEG), 0])
+        t = self.rg.get("rot", 0.0) * DEG
+        haut = e * math.sin(t) + np.cross(self.f, e) * math.cos(t)          # le haut du capteur, sur le ciel
+        x, y = float(haut @ self.M[0]), float(haut @ self.M[1])              # sa direction à l'écran
+        n = math.hypot(x, y) or 1.0
+        c, s = abs(y) / n, abs(x) / n                                        # inclinaison du cadre à l'écran
+        demi_l, demi_h = a * c + b * s, a * s + b * c
+        ecran = max(self.width(), 1) / max(self.height(), 1)
+        return max(self.CHAMP_MIN, min(200.0, 2 * max(demi_h, demi_l / ecran) / 0.85 / DEG))
+
     def _croix_cadre(self, p):
         """petite croix au centre du champ de la caméra ; le milieu reste vide pour ne pas cacher l'objet visé."""
         fo = self.rg.get("focale", 618.0)
@@ -12571,7 +12885,7 @@ QToolBar QToolButton { padding: 5px 3px; }
 QWidget#icones QToolButton { background: transparent; border: 1px solid transparent; padding: 1px 0; font-size: 10px; color: #d5deeb; }
 QWidget#icones QToolButton[bas="true"] { color: #5a6780; }
 QWidget#icones QToolButton:hover { background: #1d2a42; border-color: #2d3f61; }
-QToolBar { background: #131b2a; border: 0; padding: 4px; spacing: 3px; } QToolBar::separator { background: #2d3f61; width: 1px; margin: 5px 4px; }
+QToolBar { background: #131b2a; border: 0; padding: 4px 2px; spacing: 2px; } QToolBar::separator { background: #2d3f61; width: 1px; margin: 5px 2px; }
 QDockWidget::title { background: #131b2a; padding: 6px 8px; font-weight: 600; }
 QScrollArea, QScrollArea > QWidget > QWidget { background: #0e1420; border: 0; }
 QGroupBox { border: 1px solid #22304a; border-radius: 5px; margin-top: 15px; padding: 7px 7px 6px 7px; }
@@ -12929,6 +13243,9 @@ class Fenetre(QMainWindow):
         bt("Zénith", "Centrer la carte sur le zénith, à l'heure affichée", lambda: self._vers(180, 90))
         bt("Sud", "Centrer la carte plein sud, à 40° de hauteur, à l'heure affichée", lambda: self._vers(180, 40))
         bt("Opposition", "Centrer la carte sur le point opposé au Soleil, à l'heure affichée", self._opposition)
+        bt("Champ caméra", "Zoomer sur ce que verra la caméra ; un second clic revient au zoom d'avant", self._champ_camera)
+        self.b_pos = bt("⌖ NINA", "Position NINA : la carte reste sur le point visé par la monture de NINA. Un second clic la libère.",
+                        self._position_nina, True)
         self.b_nuit = bt("Nuit", "Écran rouge", self._nuit, True)
         self.b_nuit.setChecked(self.rg.get("nuit", False))
         e = QWidget()
@@ -12969,6 +13286,8 @@ class Fenetre(QMainWindow):
                     self._relance()
                 self.vue.update()
             x.toggled.connect(ch)
+            if k == "c_cadre":
+                self.b_cadre = x
             l.addWidget(x, r, c, 1, 1 if lim or c else 2)
             if lim:
                 m = QDoubleSpinBox()
@@ -13528,6 +13847,7 @@ class Fenetre(QMainWindow):
             self.l_cuda.setStyleSheet(f"QToolButton {{ color: {'#46d17a' if ok else '#ff5a4a'}; font-weight: 700; padding: 1px 8px; }}")
             if not ok:
                 self._message("Calcul sans CUDA (plus lent) : " + m.calc.raison)
+                QTimer.singleShot(1500, self._cuda_absent)
         elif q == "mpcorb":
             self._efface_trajets(genre="ast")                  # les numéros d'ordre ont changé
             self._vide_champs()
@@ -13564,14 +13884,44 @@ class Fenetre(QMainWindow):
             t.append(f"Dernier calcul du ciel entier : {ms:.0f} ms")
         if c.raison:
             t.append(f"Raison : {c.raison}")
+        if not c.gpu:
+            p = _pilote()
+            t.append("Pilote NVIDIA : " + (f"{p['carte']}, {p['pilote']}, CUDA {p['cuda'][0]}.{p['cuda'][1]}" if p else "aucune réponse"))
+            t.append("Paquets : " + (", ".join(f"{k} {v}" for k, v in sorted(_paquets_cuda().items())) or "aucun paquet CuPy"))
         m = QMessageBox(QMessageBox.Information, "Calcul", "\n".join(t), QMessageBox.NoButton, self)
         if c.detail:
             m.setDetailedText(c.detail)
+        r = None
+        if not c.gpu:
+            r = m.addButton("Réparer CUDA…", QMessageBox.AcceptRole)
+            x = QCheckBox("Ne plus ouvrir cette fenêtre au démarrage")
+            x.setChecked(bool(self.rg.get("cuda_muet")))
+            x.toggled.connect(lambda v: self.rg.met("cuda_muet", v))
+            m.setCheckBox(x)
         b = m.addButton("Copier", QMessageBox.ActionRole)
         m.addButton("Fermer", QMessageBox.RejectRole)
         m.exec()
         if m.clickedButton() is b:
             QApplication.clipboard().setText("\n".join(t) + "\n\n" + c.detail)
+        elif r is not None and m.clickedButton() is r:
+            self._reparer_cuda()
+
+    def _reparer_cuda(self):
+        """ferme la carte et lance la réparation : les fichiers de CuPy ne se remplacent pas tant qu'ils sont utilisés."""
+        if QMessageBox.question(self, "Réparer CUDA", "La carte va se fermer et une fenêtre noire va s'ouvrir. Elle montre ce qu'elle veut "
+                                "installer et attend ta réponse.\n\nFerme d'abord les autres programmes Python ouverts.\n\nContinuer ?") != QMessageBox.Yes:
+            return
+        try:
+            subprocess.Popen([_python_console(), os.path.abspath(__file__), "--reparer-cuda", str(os.getpid())],
+                             creationflags=0x00000010 if os.name == "nt" else 0)        # nouvelle fenêtre
+        except OSError as e:
+            return self._message(f"Réparation impossible à lancer : {e}")
+        self.close()
+
+    def _cuda_absent(self):
+        """au démarrage : une carte NVIDIA est là mais ne calcule pas, on le dit clairement."""
+        if not self.rg.get("cuda_muet") and not self.rg.get("forcer_cpu") and _pilote():
+            self._etat_cuda()
 
     def _avance(self, t, p):
         if t:
@@ -13619,6 +13969,8 @@ class Fenetre(QMainWindow):
         self.bo["eph"].setEnabled(c.mobile)
         self.bo["jpl"].setEnabled(c.genre in ("ast", "com"))
         self.bo["pointer"].setEnabled(self.monture is not None)
+        if centre:
+            self._lache_nina()                                 # un « va là » libère la carte
         if centre and c.vec is not None:
             self.vue.centre_sur(c.vec, champ)
         self._centre_apres = centre and c.vec is None
@@ -13773,7 +14125,7 @@ class Fenetre(QMainWindow):
         ra, de, _ = vec_radec(u)
         ra, de = float(ra), float(de)
         pt = Cible("fixe", f"Point {sexa(ra / 15, dec=0)} {sexa(de, True, 0, ('°', '′', '″'))}", None, u, {"type": "point du ciel"})
-        m.addAction("Centrer ici", lambda: self.vue.centre_sur(u))
+        m.addAction("Centrer ici", lambda: (self._lache_nina(), self.vue.centre_sur(u)))
         m.addAction("Qu'y a-t-il ici ? (rayon 5′)", lambda: self._liste(self.vue.objets_pres(u, 5 / 60, 300)))
         m.addAction("Prendre ce point comme cible pour NINA", lambda: self._choisit(pt))
         a = m.addAction("Pointer la monture ici…", lambda: (self._choisit(pt), self._pointer()))
@@ -13782,12 +14134,14 @@ class Fenetre(QMainWindow):
         m.exec(pos)
 
     def _centrer(self):
+        self._lache_nina()
         i = (self.vue.res or {}).get("info")
         if i:
             self.vue.centre_sur(i["vec"])
 
     def _opposition(self):
         """centre la carte sur le point opposé au Soleil, là où les astéroïdes sont les plus brillants."""
+        self._lache_nina()
         q = next((q for q in (self.vue.res or {"pla": []})["pla"] if q["nom"] == "Soleil"), None)
         if q is None:
             return
@@ -13803,13 +14157,67 @@ class Fenetre(QMainWindow):
 
     def _vers(self, az, haut):
         """boutons Zénith et Sud. L'orientation et le zoom ne changent pas."""
+        self._lache_nina()
         if self.rg.get("suivre", False):                       # sinon la carte reviendrait aussitôt sur l'objet
             self.rg.met("suivre", False)
             self.bo["suivre"].setChecked(False)
         self.vue.centre_horizon(az, haut)
 
+    def _position_nina(self):
+        """bouton enfoncé : la carte suit la monture de NINA ; relâché : carte libre."""
+        if not self.b_pos.isChecked():
+            return self._message("Carte libre")
+        if self.rg.get("suivre", False):
+            self.rg.met("suivre", False)
+            self.bo["suivre"].setChecked(False)
+        if self.mot.eph is None:
+            self.b_pos.setChecked(False)
+            return self._message("Le moteur de calcul démarre encore")
+        self._message("La carte suit la monture de NINA. Re-clique sur « ⌖ NINA » pour la libérer.", 8000)
+        if self.monture is not None:
+            if self.vue.telescope:
+                self.vue.centre_sur(self.vue.telescope["vec"])
+            return
+        a = alpaca_de_nina()
+        if a is not None:
+            return self._connecte_monture(lambda: a)
+        pid = pilote_monture_de_nina() or self.rg.get("monture")
+        if not pid:
+            self.b_pos.setChecked(False)
+            return self._message("Position de NINA inconnue : choisis ta monture dans « Monture et NINA » (volet de gauche) "
+                                 "et clique sur Connecter", 15000)
+        if self.c_mont.findData(pid) < 0:
+            self.c_mont.addItem(pid, pid)
+        self.c_mont.setCurrentIndex(self.c_mont.findData(pid))
+        self._connecte_monture()
+
+    def _lache_nina(self):
+        """un ordre « va là » libère la carte."""
+        if self.b_pos.isChecked():
+            self.b_pos.setChecked(False)
+
+    def _champ_camera(self):
+        """zoome sur le cadre du capteur, au centre de la carte ; un second clic revient au zoom d'avant."""
+        v = self.vue
+        if v.res is None:
+            return
+        self.b_cadre.setChecked(True)                           # sans son cadre, le bouton ne montrerait rien
+        voulu = v.champ_camera()
+        if abs(v.champ / voulu - 1) > .02:
+            self._avant_cam, champ = v.champ, voulu
+        elif getattr(self, "_avant_cam", None):
+            champ, self._avant_cam = self._avant_cam, None
+        else:
+            return self._message("La carte montre déjà le champ de la caméra")
+        v.champ = champ
+        v.base_vue()
+        v.bouge.emit()
+        v.update()
+
     def _suivre(self):
         self.rg.met("suivre", self.bo["suivre"].isChecked())
+        if self.bo["suivre"].isChecked():
+            self._lache_nina()
         self._centrer()
 
     def _oriente(self):
@@ -13838,6 +14246,7 @@ class Fenetre(QMainWindow):
         q = self.cherche.text().strip()
         if not q:
             return
+        self._lache_nina()
         m = re.fullmatch(r"(\d{1,2})[h: ]+(\d{1,2})(?:[m: ]+([\d.]+)s?)?[, ]+([+-]\d{1,2})[d°: ]+(\d{1,2})(?:['m: ]+([\d.]+)[\"s]?)?", q)
         if m:
             ra = (float(m[1]) + float(m[2]) / 60 + float(m[3] or 0) / 3600) * 15
@@ -13885,11 +14294,12 @@ class Fenetre(QMainWindow):
             self.liste.addItem(it)
         self.l_liste.setText("Résultats de la recherche" if len(l) > 1 else "")
         g = l[0][2].genre
-        self._choisit(l[0][2], True, None if g == "pla" else min(self.vue.champ, .3 if g == "satn" else 12))
+        self._choisit(l[0][2], True, None if g in ("pla", "neocp", "cand") else min(self.vue.champ, .3 if g == "satn" else 12))
 
     # -- icônes des planètes --------------------------------------------------------------------------------------
     def _va_astre(self, nom):
         """va sur l'astre et l'affiche en grand ; un second clic ramène à la vue précédente."""
+        self._lache_nina()
         q = next((q for q in (self.vue.res or {"pla": []})["pla"] if q["nom"] == nom), None)
         if q is None:
             return
@@ -14018,6 +14428,7 @@ class Fenetre(QMainWindow):
             s = ecart_sec(v[:-1], v[1:]) / 3600
             long = float(np.sum(s[vis[:-1] & vis[1:]]))
             if long / self.vue.par_px() < 40 and long > 0:     # trop court pour être vu : la carte s'approche
+                self._lache_nina()
                 self.vue.centre_sur(v[len(v) // 2], max(long * 3, 2 / 60))
             q = f"{fr(long, 1)}°" if long >= 1 else f"{fr(long * 60, 1)}′" if long * 60 >= 1 else f"{fr(long * 3600, 0)}″"
             self._message(f"{c.nom} de {date_utc(T[0]):%H:%M} à {date_utc(T[-1]):%H:%M} TU : {q} parcourus" + (" au-dessus de l'horizon" if d["sat"] else ""))
@@ -14068,6 +14479,7 @@ class Fenetre(QMainWindow):
         long = float(np.sum(ecart_sec(v[:-1], v[1:]))) / 3600
         x, y, ok = self.vue.projette(v)
         if not (ok & self.vue._dans(x, y, -20)).all() or self.vue.champ > max(long * 6, .3):
+            self._lache_nina()
             self.vue.centre_sur(v[len(v) // 2], max(min(long * 1.7, 120), 0.25))
         self._message(f"Trajet de {date_utc(l[0]['utc']):%d/%m %H:%M} à {date_utc(l[-1]['utc']):%d/%m %H:%M} TU, {fr(long, 2)}° parcourus")
         self.vue.update()
@@ -14369,10 +14781,11 @@ class Fenetre(QMainWindow):
         self._relance()
 
     def _va_nuage(self, nom, ty, essais=0):
+        self._lache_nina()
         r = self.vue.res or {}
-        for n, v, ray, _ in r.get("nuages_nom", []):
+        for n, v, _, _ in r.get("nuages_nom", []):
             if n == nom:
-                return self._choisit(Cible(ty, nom, None, v[:3].astype(float)), True, min(120, max(ray / 60 * 5, .4)))
+                return self._choisit(Cible(ty, nom, None, v[:3].astype(float)), True)      # le zoom en cours est gardé
         if essais:                                             # sa position n'est pas encore calculée
             self._voeu = nom
             QTimer.singleShot(300, lambda: self._voeu == nom and self._va_nuage(nom, ty, essais - 1))
@@ -14805,7 +15218,9 @@ class Fenetre(QMainWindow):
             t += f"<br>Lue par NINA il y a {int(time.time() - self.cible.dernier[0])} s"
         self.l_nina.setText(t)
 
-    def _connecte_monture(self):
+    def _connecte_monture(self, fabrique=None):
+        if not callable(fabrique):                              # appel depuis le bouton Connecter
+            fabrique = None
         if self.monture is not None:
             self.monture.ferme()
             self.monture = None
@@ -14814,15 +15229,17 @@ class Fenetre(QMainWindow):
             self.b_stop.setEnabled(False)
             self.bo["pointer"].setEnabled(False)
             self.l_mont.setText("Monture non connectée")
+            self._lache_nina()
             return self.vue.update()
-        pid = self.c_mont.currentData()
+        pid = "NINA" if fabrique else self.c_mont.currentData()
         if not pid:
             return self._message("Aucun pilote de monture ASCOM sur ce PC")
-        self.rg.met("monture", pid)
+        if not fabrique:
+            self.rg.met("monture", pid)
         self.l_mont.setText("Connexion…")
         self.b_mont.setText("Déconnecter")
         rep = lambda: Repere(self.mot.eph, self.rg.site, self.maintenant(), self.rg.get("dut1", 0.0))
-        self.monture = Monture(pid, rep, self.etat_monture.emit)
+        self.monture = Monture(pid, rep, self.etat_monture.emit, fabrique)
         self.monture.start()
 
     def _sur_monture(self, e):
@@ -14832,14 +15249,19 @@ class Fenetre(QMainWindow):
             self._message(e["message"], 12000)
         if "erreur" in e:
             self.l_mont.setText(e["erreur"])
+            if self.b_pos.isChecked():
+                self._message(e["erreur"], 12000)
             if not e["ok"]:
                 self.monture = None
                 self.vue.telescope = None
+                self._lache_nina()
                 self.b_mont.setText("Connecter")
                 self.b_stop.setEnabled(False)
                 self.bo["pointer"].setEnabled(False)
         if "vec" in e:
             self.vue.telescope = e
+            if self.b_pos.isChecked() and float(ecart_sec(self.vue.f, e["vec"])) > 2:
+                self.vue.centre_sur(e["vec"])                   # le zoom ne change pas
             self.b_stop.setEnabled(e["mouvement"])
             self.bo["pointer"].setEnabled(self.sel is not None)
             ra, de, _ = vec_radec(e["vec"])

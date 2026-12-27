@@ -28,8 +28,21 @@
 
 | Symptôme | Que faire |
 |---|---|
-| **● CPU** en rouge alors que tu as une carte NVIDIA | mets le pilote NVIDIA à jour ; efface le fichier `CarteCielNEO_donnees\cuda_refuse.txt` s'il existe, puis relance. Le message en bas de la carte indique la raison |
+| **● CPU** en rouge alors que tu as une carte NVIDIA | clique sur **● CPU**, puis sur **Réparer CUDA…** ([ci-dessous](#réparer-cuda)) |
 | Tout est lent sans carte NVIDIA | baisse la magnitude limite des astéroïdes, décoche les satellites artificiels |
+
+### Réparer CUDA
+
+Au démarrage, si une carte NVIDIA est là mais que le calcul reste sur le processeur, une fenêtre donne la raison (la case **Ne plus ouvrir cette fenêtre au démarrage** la fait taire).
+
+1. Ferme les autres programmes Python.
+2. Clique sur **Réparer CUDA…**. La carte se ferme et une fenêtre de commande s'ouvre : elle fait le diagnostic.
+3. S'il manque quelque chose, elle propose de le télécharger (internet nécessaire) : réponds **O** (oui).
+4. Appuie sur Entrée pour relancer la carte : en bas à droite, **● CUDA** en vert.
+
+Si ça échoue, le fichier `rapport_CUDA.txt`, à côté du programme, dit pourquoi : joins-le à ton signalement, après avoir retiré les noms de dossiers personnels. Si le pilote NVIDIA est trop ancien, mets-le d'abord à jour.
+
+La même réparation se lance à la main : `py CarteCielNEO.py --reparer-cuda`.
 
 ## Champs
 
@@ -41,6 +54,7 @@
 
 | Symptôme | Que faire |
 |---|---|
+| **⌖ NINA** se relâche : « Position de NINA inconnue » | connecte la monture dans NINA ; sinon choisis son pilote dans **Monture et NINA** et clique sur **Connecter** ([détails](06-nina.md#le-bouton--nina--la-carte-suit-la-monture)) |
 | « NINA : ports déjà pris » | ferme Cartes du Ciel et Stellarium, relance CarteCielNEO |
 | « Liaison NINA désactivée » | **Réglages** → coche **Répondre à NINA**, puis **Enregistrer** |
 | NINA : « Impossible de se connecter à … » | CarteCielNEO est-il ouvert ? Hôte `localhost`, port `3292` (Cartes du Ciel) ou `8090` (Stellarium). Regarde bien le **numéro exact** : un port `3293` au lieu de `3292`, par exemple, suffit à faire refuser la connexion (**Options → Équipement → Planétarium**) |
