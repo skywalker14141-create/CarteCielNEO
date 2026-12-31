@@ -29,6 +29,7 @@
 | Symptôme | Que faire |
 |---|---|
 | **● CPU** en rouge alors que tu as une carte NVIDIA | clique sur **● CPU**, puis sur **Réparer CUDA…** ([ci-dessous](#réparer-cuda)) |
+| Sans carte NVIDIA, « Perturbations planétaires… » reste affiché un moment en bas | c'est normal au premier lancement ou après un changement de date de plusieurs jours : la carte affine ses positions en arrière-plan, tu peux continuer |
 | Tout est lent sans carte NVIDIA | baisse la magnitude limite des astéroïdes, décoche les satellites artificiels |
 
 ### Réparer CUDA

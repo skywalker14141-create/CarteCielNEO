@@ -205,7 +205,7 @@ Il faut Windows, la plateforme [ASCOM](https://ascom-standards.org/) et le pilot
 2. Choisis un objet, puis **Pointer la monture…** dans la fiche.
 3. Lis la confirmation, puis **Pointer**. **Arrêter le mouvement** stoppe la monture.
 
-Le programme refuse de pointer sous l'horizon ou la hauteur minimale, près du Soleil quand il est levé ou tout juste couché, ou si la monture est parquée.
+Le programme refuse de pointer sous l'horizon ou la hauteur minimale, près du Soleil quand il est levé ou tout juste couché, ou si la monture est parquée. La position et ces limites sont revérifiées à l'instant où tu cliques sur **Pointer** : une confirmation restée ouverte longtemps ne peut pas envoyer la monture vers un objet qui s'est couché.
 
 > ⚠️ **Jamais pendant qu'une séquence NINA tourne** : les deux se disputeraient la monture. La première fois, reste à côté d'elle, prêt à couper.
 
@@ -214,10 +214,10 @@ Le programme refuse de pointer sous l'horizon ou la hauteur minimale, près du S
 ## NINA sur un autre PC
 
 1. Dans les **Réglages** de CarteCielNEO, coche **« NINA est sur un autre PC du réseau local »**, puis **Enregistrer**.
-2. Dans NINA, mets comme **Hôte** l'adresse IP du PC de la carte (commande `ipconfig`, ligne *IPv4*).
+2. Dans NINA, mets comme **Hôte** l'adresse IP du PC de la carte (commande `ipconfig`, ligne *IPv4*) ou son nom.
 3. Sur le PC de la carte, autorise le port **3292** (ou **8090**) dans le pare-feu Windows.
 
-N'active cette option que sur un réseau **de confiance** (chez toi) : la liaison n'a pas de mot de passe.
+Seuls les appareils du réseau local sont acceptés. N'active quand même cette option que sur un réseau **de confiance** (chez toi) : la liaison n'a pas de mot de passe.
 
 ---
 

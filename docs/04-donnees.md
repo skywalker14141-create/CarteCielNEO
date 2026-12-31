@@ -16,9 +16,11 @@ Une carte du ciel a besoin de catalogues. Voici lesquels, et quand les rafraîch
 
 Quand le fichier MPCORB a plus de 7 jours, le programme propose de lui-même de le retélécharger.
 
+Un téléchargement coupé, ou une page d'erreur reçue à la place du fichier, ne remplace jamais tes données : l'ancien fichier est gardé et un message te prévient.
+
 ## Les satellites des planètes
 
-Ils sont calculés par le JPL et téléchargés par tranches : environ six mois à la fois (45 jours avant la date affichée, 135 jours après). La tranche suivante est cherchée d'avance, quand il reste moins de 45 jours. Tu n'as rien à faire. Sans internet, au-delà de la période téléchargée, seuls les satellites disparaissent : le reste de la carte fonctionne.
+Ils sont calculés par le JPL et téléchargés par tranches : environ six mois à la fois (45 jours avant la date affichée, 135 jours après). La tranche suivante est cherchée d'avance, quand il reste moins de 45 jours. Tu n'as rien à faire. Pendant une animation d'un jour par seconde ou plus, rien n'est téléchargé : la tranche arrive quand l'animation s'arrête. Sans internet, au-delà de la période téléchargée, seuls les satellites disparaissent : le reste de la carte fonctionne.
 
 ## Les étoiles
 
@@ -38,6 +40,6 @@ Si le logiciel Guide 9 est installé dans `C:\GUIDE9`, le programme peut y lire 
 
 ## Où sont rangés les fichiers ?
 
-Dans le dossier **`CarteCielNEO_donnees`**, à côté du programme. Il contient aussi `reglages.json` (tes réglages). Pour repartir des réglages d'origine, ferme le programme et efface `reglages.json`.
+Dans le dossier **`CarteCielNEO_donnees`**, à côté du programme. Il contient aussi `reglages.json` (tes réglages) et des copies préparées des catalogues (fichiers `.npy`), que le programme refait tout seul si elles manquent. Pour repartir des réglages d'origine, ferme le programme et efface `reglages.json`.
 
 [Trouver des champs →](05-champs.md)

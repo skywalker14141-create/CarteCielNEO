@@ -12,41 +12,62 @@ galaxies REGALADE (Tranin et al. 2026, A&A 706, A284) ; constellations d3-celest
 # ============================================================================
 #  1. COMPOSANTS : installation automatique au premier lancement
 # ============================================================================
-import importlib.util
 import os
-import subprocess
 import sys
+_ICI = os.path.dirname(os.path.abspath(__file__))
+if __name__ == "__main__" and sys.path and os.path.normcase(os.path.abspath(sys.path[0] or ".")) == os.path.normcase(_ICI):
+    del sys.path[0]                                            # un numpy.py ou un queue.py posé à côté du programme ne remplace plus le vrai
+import importlib.util
+import subprocess
 
-
+# --only-binary : seulement des paquets déjà compilés, pip n'exécute donc aucun programme d'installation venu d'internet
+OPTIONS_PIP = ["--disable-pip-version-check", "--only-binary=:all:"]
 PAQUETS_CUDA = {13: ["cupy-cuda13x", "nvidia-cuda-nvrtc", "nvidia-cuda-runtime"],
                 12: ["cupy-cuda12x", "nvidia-cuda-nvrtc-cu12", "nvidia-cuda-runtime-cu12"]}
 
 
+def _dossier_donnees():
+    """dossier des réglages et des catalogues : le même pour la carte, l'installation et la réparation."""
+    d = os.path.join(_ICI, "CarteCielNEO_donnees")
+    b = os.path.join(os.path.expanduser("~"), "Desktop", "CarteCielNEO_donnees")
+    if not os.path.isfile(os.path.join(d, "reglages.json")) and os.path.isfile(os.path.join(b, "reglages.json")):
+        d = b                                                  # programme lancé d'un autre dossier : mêmes réglages et catalogues
+    return os.environ.get("CARTECIEL_DONNEES") or d
+
+
+def _marque_cuda():
+    """fichier laissé par une installation de CUDA qui a échoué."""
+    return os.path.join(_dossier_donnees(), "cuda_refuse.txt")
+
+
 def _nvidia_smi():
-    """chemin de nvidia-smi, même quand Windows ne le trouve pas tout seul."""
+    """chemin complet de nvidia-smi, ou None. Jamais son seul nom : Windows chercherait d'abord dans le dossier courant."""
     import shutil
+    if os.name == "nt":
+        for x in (os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe"),
+                  os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe")):
+            if os.path.isfile(x):
+                return x
     x = shutil.which("nvidia-smi")
-    if x:
-        return x
-    for x in (os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe"),
-              os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe")):
-        if os.path.isfile(x):
-            return x
-    return "nvidia-smi"
+    return None if not x or os.path.dirname(os.path.abspath(x)) in (_ICI, os.getcwd()) else os.path.abspath(x)
 
 
-def _pilote():
-    """ce que le pilote NVIDIA annonce : dict(carte, pilote, cuda=(majeur, mineur)), ou None s'il ne répond pas."""
+def _pilote(carte=True):
+    """ce que le pilote NVIDIA annonce : dict(carte, pilote, cuda=(majeur, mineur)), ou None s'il ne répond pas.
+    carte=False : la version de CUDA seulement, deux fois plus vite."""
     import re
+    smi = _nvidia_smi()
+    if smi is None:
+        return None
 
     def lance(*a):
-        return subprocess.run([_nvidia_smi(), *a], capture_output=True, timeout=30,
+        return subprocess.run([smi, *a], capture_output=True, timeout=30,
                               creationflags=0x08000000 if os.name == "nt" else 0).stdout.decode("latin-1", "replace")
     try:
         m = re.search(r"CUDA[^:]*Version:\s*(\d+)\.(\d+)", lance())
         if not m:
             return None
-        q = lance("--query-gpu=name,driver_version", "--format=csv,noheader").strip().splitlines()
+        q = lance("--query-gpu=name,driver_version", "--format=csv,noheader").strip().splitlines() if carte else []
         nom, pil = q[0].rsplit(",", 1) if q and "," in q[0] else ("?", "?")
         return dict(carte=nom.strip(), pilote=pil.strip(), cuda=(int(m[1]), int(m[2])))
     except Exception:
@@ -73,8 +94,8 @@ def _manquants():
             return True
     r = [p for m, p in l if absent(m)]
     g = []
-    if absent("cupy"):
-        p = _pilote()
+    if absent("cupy") and not os.path.exists(_marque_cuda()):  # nvidia-smi est lent : on ne l'appelle que s'il peut servir
+        p = _pilote(False)
         v = _variante(p["cuda"][0], sys.version_info) if p else None
         if v:
             g = PAQUETS_CUDA[v]
@@ -87,17 +108,14 @@ def _installe():
         input("Appuie sur Entrée pour fermer.")
         sys.exit(1)
     r, g = _manquants()
-    marque = os.path.join(os.path.dirname(os.path.abspath(__file__)), "CarteCielNEO_donnees", "cuda_refuse.txt")
-    if g and os.path.exists(marque):
-        g = []
+    marque = _marque_cuda()
     if not r and not g:
         return
     import threading
     etat = {"t": "Préparation…", "fini": False, "err": ""}
 
     def pip(l):
-        p = subprocess.Popen([sys.executable, "-m", "pip", "install", "--disable-pip-version-check"] + l,
-
+        p = subprocess.Popen([sys.executable, "-m", "pip", "install", *OPTIONS_PIP] + l,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=0x08000000 if os.name == "nt" else 0)
         q = []
         for x in p.stdout:
@@ -164,9 +182,6 @@ def _installe():
 
 
 # ---------------------------------------------------------------------------- réparation du calcul CUDA
-_ICI = os.path.dirname(os.path.abspath(__file__))
-
-
 def _python_console():
     """python.exe, même si le programme a été lancé par pythonw.exe (sans fenêtre noire)."""
     c = os.path.join(os.path.dirname(sys.executable), "python.exe")
@@ -213,7 +228,7 @@ def _essai_cuda_a_part():
 
 def _pip(*a):
     """lance pip en montrant ce qu'il fait : (code de retour, dernières lignes)."""
-    p = subprocess.Popen([_python_console(), "-m", "pip", *a, "--disable-pip-version-check"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    p = subprocess.Popen([_python_console(), "-m", "pip", *a, *(OPTIONS_PIP if a[0] in ("install", "download") else OPTIONS_PIP[:1])], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     q = []
     for x in p.stdout:
         x = x.decode("utf-8", "replace").rstrip()
@@ -282,7 +297,7 @@ def _repare_cuda(demande=input):
     for k in ("CUDA_PATH", "CUDA_VISIBLE_DEVICES"):
         if k in os.environ:
             dit(f"{k} = {os.environ[k]}")
-    marque = os.path.join(_ICI, "CarteCielNEO_donnees", "cuda_refuse.txt")
+    marque = _marque_cuda()
     if os.path.exists(marque):
         with open(marque, encoding="utf-8", errors="replace") as f:
             dit("Une installation précédente avait échoué :\n" + f.read()[-600:])
@@ -312,13 +327,14 @@ def _repare_cuda(demande=input):
         try:
             if os.path.exists(marque):
                 os.remove(marque)
-            f = os.path.join(os.environ.get("CARTECIEL_DONNEES") or os.path.join(_ICI, "CarteCielNEO_donnees"), "reglages.json")
+            f = os.path.join(_dossier_donnees(), "reglages.json")
             with open(f, encoding="utf-8") as g:
                 d = json.load(g)
             if d.get("forcer_cpu") and oui("La case « Ne pas utiliser CUDA » est cochée dans les réglages. La décocher"):
                 d["forcer_cpu"] = False
-                with open(f, "w", encoding="utf-8") as g:
+                with open(f + ".tmp", "w", encoding="utf-8") as g:
                     json.dump(d, g, ensure_ascii=False, indent=1)
+                os.replace(f + ".tmp", f)
         except (OSError, ValueError):
             pass
     else:
@@ -352,19 +368,25 @@ if __name__ == "__main__":
     if "--essai-cuda" not in sys.argv:
         _installe()
 
+import bisect
 import collections
 import csv
 import ctypes
 import datetime
 import gzip
 import html
+import http.client
 import http.server
+import io
+import ipaddress
 import json
 import math
 import queue
 import re
 import shutil
+import socket
 import socketserver
+import ssl
 import threading
 import time
 import traceback
@@ -373,6 +395,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import warnings
+import weakref
 import zipfile
 import zlib
 import base64
@@ -380,20 +403,21 @@ from concurrent.futures import ThreadPoolExecutor
 
 import erfa
 import numpy as np
+import shiboken6
 import OpenGL
-OpenGL.ERROR_CHECKING = False
+OpenGL.ERROR_CHECKING = OpenGL.ERROR_LOGGING = False           # vitesse : pas de contrôle à chaque appel
 from OpenGL import GL
 from OpenGL.GL import shaders as GLS
 from jplephem.spk import SPK
-from PySide6.QtCore import (QByteArray, QDate, QDateTime, QEasingCurve, QLocale, QMetaObject, QObject, QPointF, QRectF, QSize, Qt, QThread, QTime, QTimer,
+from PySide6.QtCore import (QAbstractTableModel, QByteArray, QDate, QDateTime, QEasingCurve, QLocale, QMetaObject, QObject, QPointF, QRectF, QSize, Qt, QThread, QTime, QTimer,
                             QTimeZone, QVariantAnimation, Signal, Slot)
-from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut, QSurfaceFormat
+from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QShortcut, QSurfaceFormat
 from PySide6.QtOpenGL import QOpenGLFramebufferObject
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QCompleter, QDateTimeEdit, QDialog, QDialogButtonBox, QDockWidget,
                                QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
-                               QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QToolBar,
+                               QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QTableView, QTableWidget, QTableWidgetItem, QTabWidget, QToolBar,
                                QToolButton, QVBoxLayout, QWidget)
 from sgp4.api import Satrec, SatrecArray
 
@@ -414,6 +438,10 @@ DOP_A[11, :11] = [2.273310147516538, 0.0, 0.0, -10.53449546673725, -2.0008720582
 DOP_B = np.array([0.054293734116568765, 0.0, 0.0, 0.0, 0.0, 4.450312892752409, 1.8915178993145003, -5.801203960010585, 0.3111643669578199, -0.1521609496625161, 0.20136540080403034, 0.04471061572777259])
 DOP_E3 = np.array([-0.18980075407240762, 0.0, 0.0, 0.0, 0.0, 4.450312892752409, 1.8915178993145003, -5.801203960010585, -0.4226823213237919, -0.1521609496625161, 0.20136540080403034, 0.02265179219836082, 0.0])
 DOP_E5 = np.array([0.01312004499419488, 0.0, 0.0, 0.0, 0.0, -1.2251564463762044, -0.4957589496572502, 1.6643771824549864, -0.35032884874997366, 0.3341791187130175, 0.08192320648511571, -0.022355307863886294, 0.0])
+# instants et combinaisons des étages 1 à 12 ; le dernier est la fin du pas, réutilisée au pas suivant
+DOP_T = np.append(DOP_C[1:], 1.0)
+DOP_L = [None] + [DOP_A[s, :s].copy() for s in range(1, 12)] + [DOP_B]
+DOP_E = np.stack([DOP_E5, DOP_E3])
 # Tracé des constellations : d3-celestial, copyright (c) 2015 Olaf Frohn, licence BSD 3 clauses
 _LIGNES = (
     'c-l2rcYIXEzTe(kwk5ksb`z42gftRTfP@6$il`L17z9LW!16%lVJ@K31f(fSi!=qfc%|jy6^KH>m_oo*vgtipw)eArH(MURd7t~&'
@@ -532,16 +560,129 @@ def tdb_vers_utc(t):
     return u - (utc_vers_tdb(u) - np.asarray(t, float))
 
 
+def croix(a, b):
+    """produit vectoriel de tableaux (..., 3), sans les détours de np.cross."""
+    a0, a1, a2, b0, b1, b2 = a[..., 0], a[..., 1], a[..., 2], b[..., 0], b[..., 1], b[..., 2]
+    return np.stack([a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0], -1)
+
+
+def norme(v):
+    return math.sqrt(float(v @ v))
+
+
 class Ephemerides:
     """Positions barycentriques ICRF du Soleil, des planètes et de la Lune (DE440)."""
+    # segments du fichier : (centre, corps) ; puis de quoi chaque astre est la somme
+    SEGS = ((0, 10), (0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6), (0, 7), (0, 8), (0, 9), (3, 399), (3, 301), (1, 199), (2, 299))
+    SOMME = ((0,), (1, 12), (2, 13), (3, 10), (3, 11), (4,), (5,), (6,), (7,), (8,), (9,))
 
     def __init__(self, chemin):
         self.spk = SPK.open(chemin)
         self.verrou = threading.Lock()
+        self.prep = None
+        try:
+            self._prepare()
+        except Exception:                                      # fichier d'une autre forme : lecture ordinaire, plus lente
+            traceback.print_exc()
+
+    def _prepare(self):
+        """accès direct aux polynômes de Tchebychev du fichier, pour lire un instant en quelques microsecondes."""
+        self.coef, deb, pas, nb = [], [], [], []
+        for a, b in self.SEGS:
+            s = self.spk[a, b]
+            d = s.daf.map_array(s.start_i, s.end_i)
+            i, p, t, n = (float(x) for x in d[-4:])
+            if s.data_type != 2:
+                raise ValueError("type de segment inattendu")
+            self.coef.append(d[:int(n) * int(t)].reshape(int(n), int(t))[:, 2:].reshape(int(n), 3, -1))
+            deb.append(i / 86400.0)
+            pas.append(p / 86400.0)
+            nb.append(int(n))
+        self.deb, self.pas, self.nb = np.array(deb), np.array(pas), np.array(nb)
+        K = max(c.shape[2] for c in self.coef)
+        T = np.zeros((K, K))                                   # Tchebychev -> puissances de x
+        T[0, 0] = T[1, 1] = 1.0
+        for k in range(2, K):
+            T[k, 1:] = 2 * T[k - 1, :-1]
+            T[k] -= T[k - 2]
+        self.K, self.T = K, T
+        A = np.zeros((NCORPS, len(self.SEGS)))
+        for i, l in enumerate(self.SOMME):
+            A[i, list(l)] = 1.0 / AU_KM
+        self.prep = A
+        self.paquet = None
+
+    def _un(self, t):
+        q = (t - self.deb) / self.pas
+        i = np.floor(q)
+        if (i < 0).any() or (i >= self.nb).any():
+            raise ValueError("date hors de la période couverte par les éphémérides DE440 (1550 à 2650)")
+        p = self.paquet                                        # jamais modifié une fois créé : utilisable par plusieurs fils
+        if p is None or p[0] != i.tobytes():
+            C = np.zeros((len(self.coef), 6, self.K))
+            for s, c in enumerate(self.coef):
+                m = c[int(i[s])] @ self.T[:c.shape[2], :c.shape[2]]
+                C[s, :3, :m.shape[1]] = m
+                C[s, 3:, :m.shape[1] - 1] = m[:, 1:] * np.arange(1, m.shape[1]) * (2 / self.pas[s])
+            p = self.paquet = (i.tobytes(), C)
+        w = np.empty((len(i), self.K, 1))
+        w[:, 0] = 1.0
+        w[:, 1:, 0] = (2 * (t - (self.deb + i * self.pas)) / self.pas - 1)[:, None]        # début du morceau exact en binaire : aucun arrondi sur l'heure
+        r = self.prep @ (p[1] @ np.multiply.accumulate(w, 1, out=w))[:, :, 0]
+        return r[:, :3], r[:, 3:]
+
+    @staticmethod
+    def _tcheb(x, k):
+        """polynômes de Tchebychev et leurs dérivées aux points x -> deux tableaux (n, k)."""
+        W, D = np.empty((k, len(x))), np.empty((k, len(x)))
+        W[0], W[1], D[0], D[1] = 1.0, x, 0.0, 1.0
+        for j in range(2, k):
+            W[j] = 2 * x * W[j - 1] - W[j - 2]
+            D[j] = 2 * W[j - 1] + 2 * x * D[j - 1] - D[j - 2]
+        return W.T, D.T
+
+    def _assemble(self, S, n):
+        """segments du fichier -> positions, vitesses des onze astres."""
+        P, V = np.empty((n, NCORPS, 3)), np.empty((n, NCORPS, 3))
+        for i, l in enumerate(self.SOMME):
+            for q, z in ((P, 0), (V, 1)):
+                q[:, i] = (S[l[0]][z] + S[l[1]][z] if len(l) == 2 else S[l[0]][z]) / AU_KM
+        return P, V
+
+    def _plusieurs(self, t):
+        """comme _un, pour un tableau d'instants (n) -> positions, vitesses (n, 11, 3)."""
+        S = []
+        for d, p, nb, c in zip(self.deb, self.pas, self.nb, self.coef):
+            i = np.floor((t - d) / p).astype(int)
+            if len(t) and (i.min() < 0 or i.max() >= nb):
+                raise ValueError("date hors de la période couverte par les éphémérides DE440 (1550 à 2650)")
+            W, D = self._tcheb(2 * (t - (d + i * p)) / p - 1, c.shape[2])
+            C = c[i]
+            S.append((np.einsum('nck,nk->nc', C, W), np.einsum('nck,nk->nc', C, D) * (2 / p)))
+        return self._assemble(S, len(t))
+
+    def grille(self, t0, pas, n):
+        """n instants espacés de pas à partir de t0 : les mêmes polynômes servent à tous les morceaux du fichier."""
+        if self.prep is None or (self.pas % pas).any() or ((t0 - self.deb) // self.pas < 0).any()                 or ((t0 + n * pas - self.deb) // self.pas >= self.nb).any():
+            return self.pv(t0 + pas * np.arange(n))
+        S = []
+        for d, p, c in zip(self.deb, self.pas, self.coef):
+            i, L = int((t0 - d) // p), int(p / pas)            # premier morceau, instants par morceau
+            j, f = divmod((t0 - d - i * p) / pas, 1)
+            j = int(j)
+            W, D = self._tcheb(2 * (f + np.arange(L)) * pas / p - 1, c.shape[2])
+            C = c[i:i + (j + n + L - 1) // L]
+            S.append(tuple((C @ w.T).transpose(0, 2, 1).reshape(-1, 3)[j:j + n] * z for w, z in ((W, 1.0), (D, 2 / p))))
+        return self._assemble(S, n)
 
     def pv(self, t):
         """t : jours TDB depuis J2000 (scalaire ou tableau). -> pos, vit (..., 11, 3) en au et au/j."""
         t = np.asarray(t, float)
+        if self.prep is not None:
+            if t.ndim == 0:
+                return self._un(float(t))
+            P, V = self._plusieurs(t.ravel())
+            return P.reshape(t.shape + (NCORPS, 3)), V.reshape(t.shape + (NCORPS, 3))
         s = t.shape
         tt = np.atleast_1d(t).ravel()
         P = np.empty((len(tt), NCORPS, 3))
@@ -574,38 +715,50 @@ class TablePlanetes:
         self.t0 = math.floor(t0)
         self.pas = pas
         n = int(math.ceil((t1 - self.t0) / pas)) + 2
-        t = self.t0 + pas * np.arange(n)
-        P, V = eph.pv(t)
-        A = np.zeros_like(P)
-        for i in range(NCORPS):
-            for j in range(NCORPS):
-                if i != j:
-                    d = P[:, j] - P[:, i]
-                    A[:, i] += GM[j] * d / (np.einsum('ij,ij->i', d, d) ** 1.5)[:, None]
+        P, V = eph.grille(self.t0, pas, n)
+        A = np.empty_like(P)
+        for a in range(0, n, 2048):                            # petits morceaux : tout tient dans la mémoire cache
+            X = np.ascontiguousarray(P[a:a + 2048].transpose(1, 2, 0))       # astre, coordonnée, instant
+            Y = np.zeros_like(X)
+            for i in range(NCORPS):
+                for j in range(i + 1, NCORPS):                 # action et réaction : chaque paire une seule fois
+                    d = X[j] - X[i]
+                    w = np.einsum('cn,cn->n', d, d)
+                    d /= w * np.sqrt(w)
+                    Y[i] += GM[j] * d
+                    Y[j] -= GM[i] * d
+            A[a:a + 2048] = Y.transpose(2, 0, 1)
         self.n = n
-        self.t1 = t[-1]
+        self.t1 = self.t0 + pas * (n - 1)
         self.noeuds = np.concatenate([P, V, A], axis=2)       # (n, 11, 9)
 
     def couvre(self, a, b):
         return self.t0 <= min(a, b) and max(a, b) <= self.t1
 
-    def pv(self, t):
-        h = self.pas
-        x = (t - self.t0) / h
-        i = int(min(max(math.floor(x), 0), self.n - 2))
-        s = x - i
-        a, b = self.noeuds[i], self.noeuds[i + 1]
-        s2, s3 = s * s, s * s * s
-        s4, s5 = s3 * s, s3 * s * s
+    @staticmethod
+    def _poids(s, h):
+        """poids de (position, vitesse, accélération) aux deux nœuds pour la quintique d'Hermite."""
+        s2 = s * s
+        s3 = s2 * s
+        s4, s5 = s3 * s, s3 * s2
         h1 = 10 * s3 - 15 * s4 + 6 * s5
-        h2 = s - 6 * s3 + 8 * s4 - 3 * s5
-        h3 = -4 * s3 + 7 * s4 - 3 * s5
-        h4 = .5 * s2 - 1.5 * s3 + 1.5 * s4 - .5 * s5
-        h5 = .5 * s3 - s4 + .5 * s5
-        P = (1 - h1) * a[:, :3] + h1 * b[:, :3] + h * (h2 * a[:, 3:6] + h3 * b[:, 3:6]) \
-            + h * h * (h4 * a[:, 6:] + h5 * b[:, 6:])
-        V = (1 - s) * a[:, 3:6] + s * b[:, 3:6]               # suffisant pour la relativité
-        return P, V
+        return (1 - h1, h * (s - 6 * s3 + 8 * s4 - 3 * s5), h * h * (.5 * s2 - 1.5 * s3 + 1.5 * s4 - .5 * s5),
+                h1, h * (-4 * s3 + 7 * s4 - 3 * s5), h * h * (.5 * s3 - s4 + .5 * s5))
+
+    def pv(self, t):
+        """t : un instant, ou un tableau d'instants (n). -> positions (..., 11, 3), vitesses (..., 11, 3)."""
+        x = (np.asarray(t, float) - self.t0) / self.pas
+        i = np.clip(np.floor(x), 0, self.n - 2).astype(int)
+        s = x - i
+        w = np.array(self._poids(s, self.pas))
+        N = self.noeuds
+        if w.ndim == 1:
+            a, b = N[i].reshape(NCORPS, 3, 3), N[i + 1].reshape(NCORPS, 3, 3)
+            return w[:3] @ a + w[3:] @ b, (1 - s) * a[:, 1] + s * b[:, 1]      # vitesse linéaire : suffisant pour la relativité
+        a, b = N[i].reshape(-1, NCORPS, 3, 3), N[i + 1].reshape(-1, NCORPS, 3, 3)
+        w = w.T[:, None, None]
+        s = s[:, None, None]
+        return (w[..., :3] @ a + w[..., 3:] @ b)[:, :, 0], (1 - s) * a[:, :, 1] + s * b[:, :, 1]
 
 
 # ============================================================================
@@ -784,8 +937,7 @@ def lune_geometrie(base, code, pl, rep):
     x = base.rel(code, tp)
     if x is None:
         return None
-    lt = float(np.linalg.norm(pl["bary"] + x - rep.obs)) / C_AUJ
-    t = rep.tdb - lt                                             # instant d'émission de la lumière reçue
+    t = rep.tdb - norme(pl["bary"] + x - rep.obs) / C_AUJ        # instant d'émission de la lumière reçue
     x = base.rel(code, t)
     if x is None:
         return None
@@ -794,28 +946,33 @@ def lune_geometrie(base, code, pl, rep):
         off = np.zeros(3)
     pos = pl["bary"] + pl["vbary"] * (t - tp) + x
     d = pos - rep.obs
-    dl = float(np.linalg.norm(d))
+    dl = norme(d)
     u = d / dl
     h = pos - rep.P[SOL]
-    rs = float(np.linalg.norm(h))
+    rs = norme(h)
     lum = -h / rs                                                # direction du Soleil vue du satellite
-    Rs = float(np.linalg.norm(rep.obs - rep.P[SOL]))
+    Rs = norme(rep.obs - rep.P[SOL])
     phase = math.degrees(math.acos(max(-1.0, min(1.0, (rs * rs + dl * dl - Rs * Rs) / (2 * rs * dl)))))
 
     # géométrie dans le repère de la planète, ramenée à une sphère (aplatissement compris)
     X = (x - off) * AU_KM                                        # km depuis le centre de la planète
-    Mp = orientation(pl["nom"], pl["t"])
-    e = np.array([1.0, 1.0, 1.0 / APLATI[ip]])
+    Mp = pl.get("Mp")
+    if Mp is None:                                               # le même pour tous les satellites de cette planète
+        Mp = pl["Mp"] = orientation(pl["nom"], pl["t"])
+    apl = 1.0 / APLATI[ip]
     R = RAYONS_KM[ip]
-    Xb = Mp @ X
-    Xe, ue, se = Xb * e, (Mp @ -u) * e, (Mp @ lum) * e
-    ue /= np.linalg.norm(ue)
-    se /= np.linalg.norm(se)
+    Xb, ue, se = np.array([X, -u, lum]) @ Mp.T
+    Xe = Xb.copy()
+    Xe[2] *= apl
+    ue[2] *= apl
+    se[2] *= apl
+    ue /= norme(ue)
+    se /= norme(se)
     vers_obs = float(Xe @ ue)
-    ecart = float(np.linalg.norm(Xe - vers_obs * ue))
+    ecart = norme(Xe - vers_obs * ue)
     vers_sol = float(Xe @ se)
     axe = Xe - vers_sol * se
-    ps = float(np.linalg.norm(axe))                              # distance à l'axe Soleil - planète
+    ps = norme(axe)                                              # distance à l'axe Soleil - planète
     ang_sol = 695700.0 / (rs * AU_KM)                            # rayon apparent du Soleil (pénombre)
     pen = abs(vers_sol) * ang_sol
     eclaire = 1.0
@@ -828,29 +985,31 @@ def lune_geometrie(base, code, pl, rep):
         ombre = float(touche @ ue) > 0
 
     # les satellites montrent toujours la même face à leur planète
-    xh = -(x - off) / np.linalg.norm(x - off)
+    xh = X / -norme(X)
     pole = Mp[2]
-    zh = pole - (pole @ xh) * xh
-    zh /= np.linalg.norm(zh)
-    M = np.array([xh, np.cross(zh, xh), zh])
+    zh = pole - float(pole @ xh) * xh
+    zh /= norme(zh)
+    M = np.array([xh, croix(zh, xh), zh])
 
     if code == 608:                                              # Japet : hémisphère avant sombre, arrière clair
         H = H - 0.8 * float((M @ -u)[1])
     mag = H + 5 * math.log10(rs * dl) + PHASE_LUNES.get(code, 0.0) * phase
 
-    ra = math.atan2(pl["vec"][1], pl["vec"][0])
+    v = pl["vec"]
+    ra = math.atan2(v[1], v[0])
     est = np.array([-math.sin(ra), math.cos(ra), 0.0])
-    dv = u - pl["vec"]
+    dv = u - v
     omb = None
     if vers_sol < 0 and ps < R + 4 * (pen + rm):                 # ombre de la planète sur le satellite
-        re = R * float(np.linalg.norm(axe / e)) / max(ps, 1e-9)  # rayon de l'ombre dans cette direction
+        re = R * math.hypot(float(axe[0]), float(axe[1]), float(axe[2]) / apl) / max(ps, 1e-9)      # rayon de l'ombre dans cette direction
         omb = (*(M @ (-X) / rm), re / rm)
     disque = None
     if vers_sol > 0 and ps < R + rm + pen and rm > 0.3 * pen:    # ombre du satellite sur la planète
         disque = (*(Xb / R), rm / R)
+    c = croix(u, v)
     return {"lune": True, "code": code, "nom": nom, "planete": pl["nom"], "ip": ip, "vec": u, "delta": dl, "r": rs, "mag": mag, "phase": phase,
             "diam": 2 * math.degrees(math.asin(min(1.0, rm / AU_KM / dl))) * 3600, "lum": lum, "t": t, "M": M, "couleur": couleur,
-            "sep": float(ecart_sec(u, pl["vec"])), "pa": math.degrees(math.atan2(dv @ est, dv @ np.cross(pl["vec"], est))) % 360,
+            "sep": math.atan2(norme(c), float(u @ v)) / DEG * 3600, "pa": math.degrees(math.atan2(float(dv @ est), float(dv @ croix(v, est)))) % 360,
             "cache": vers_obs < 0 and ecart < R, "devant": vers_obs > 0 and ecart < R + rm, "eclaire": eclaire, "ombre": ombre,
             "omb": omb, "disque": disque, "pen": ang_sol}
 
@@ -880,19 +1039,27 @@ def texture_synthetique(nom, couleur=(160, 160, 160), L=512, Ht=256):
     P = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], -1)
     g = np.random.default_rng(sum(ord(c) * 31 ** i for i, c in enumerate(nom)) % 2 ** 32)
 
+    mailles = {}
+
     def bruit(n):
         """bruit régulier sur la sphère, entre -1 et 1, n cellules par rayon."""
         T = g.random((2 * n + 2,) * 3) * 2 - 1
-        q = (P + 1) * n
-        i = q.astype(int)
-        f = q - i
-        f = f * f * (3 - 2 * f)
+        if n not in mailles:                                   # poids et cases ne dépendent que de n : gardés pour les appels suivants
+            q = (P + 1) * n
+            i = q.astype(int)
+            f = q - i
+            f = f * f * (3 - 2 * f)
+            m, l = 2 * n + 2, []
+            for a in (0, 1):
+                for b in (0, 1):
+                    for c in (0, 1):
+                        w = (f[..., 0] if a else 1 - f[..., 0]) * (f[..., 1] if b else 1 - f[..., 1]) * (f[..., 2] if c else 1 - f[..., 2])
+                        l.append((w, ((i[..., 0] + a) * m + i[..., 1] + b) * m + i[..., 2] + c))
+            mailles[n] = l
         r = 0.0
-        for a in (0, 1):
-            for b in (0, 1):
-                for c in (0, 1):
-                    w = (f[..., 0] if a else 1 - f[..., 0]) * (f[..., 1] if b else 1 - f[..., 1]) * (f[..., 2] if c else 1 - f[..., 2])
-                    r = r + w * T[i[..., 0] + a, i[..., 1] + b, i[..., 2] + c]
+        T = T.ravel()
+        for w, k in mailles[n]:
+            r = r + w * T[k]
         return r
 
     def vers(lo, la):
@@ -909,12 +1076,16 @@ def texture_synthetique(nom, couleur=(160, 160, 160), L=512, Ht=256):
         return c + (np.array(teinte, float) - c) * m
 
     def semis(c, n, rmin, rmax, teinte, force):
+        c = c.copy()
         for _ in range(n):
             v = g.normal(size=3)
             v /= np.linalg.norm(v)
             r = math.radians(rmin + (rmax - rmin) * g.random() ** 3)
-            m = np.clip((P @ v - math.cos(r)) / (1 - math.cos(r) + 1e-12) * 2.5, 0, 1)[..., None]
-            c = pose(c, teinte, m * force)
+            k = np.flatnonzero(np.abs(lat[:, 0] - math.asin(max(-1.0, min(1.0, v[2])))) <= r + 1e-9)      # seules lignes touchées
+            if len(k):
+                s = slice(k[0], k[-1] + 1)
+                m = np.clip((P[s] @ v - math.cos(r)) / (1 - math.cos(r) + 1e-12) * 2.5, 0, 1)[..., None]
+                c[s] = pose(c[s], teinte, m * force)
         return c
 
     relief = .6 * bruit(5) + .3 * bruit(12) + .2 * bruit(30)
@@ -1092,8 +1263,9 @@ class Integrateur:
     def __init__(self, table):
         self.table = table
 
-    def acc(self, t, r, v, ng=None):
-        P, V = self.table.pv(t)
+    def acc(self, t, r, v, ng=None, PV=None):
+        """accélérations. PV : positions des astres et vitesses déjà interpolées à l'instant t."""
+        P, V = PV or self.table.pv(t)
         d = P[:, None, :] - r[None, :, :]
         d2 = np.einsum('ijk,ijk->ij', d, d)
         d2[TER] = np.maximum(d2[TER], (0.9 * RT_AU) ** 2)      # une orbite virtuelle peut percuter la Terre
@@ -1128,16 +1300,16 @@ class Integrateur:
     def propage(self, r, v, t0, temps, tol=1e-13, ng=None, noeuds=False, hmax=20.0, stop=None):
         """r, v barycentriques (N,3) au temps t0 ; temps : liste monotone. -> R, V (K,N,3).
         noeuds=True : renvoie tous les pas acceptés (t, r, v, a) jusqu'à temps[-1]."""
-        r, v = np.array(r, float), np.array(v, float)
-        N = len(r)
+        y = np.concatenate([np.array(r, float), np.array(v, float)])           # positions puis vitesses (2N, 3)
+        N = len(y) // 2
         t = float(t0)
         R, W, nd = [], [], []
-        a0 = self.acc(t, r, v, ng)
+        a0 = self.acc(t, y[:N], y[N:], ng)
         if noeuds:
-            nd.append((t, r, v, a0))
+            nd.append((t, y[:N], y[N:], a0))
         h = 0.05
-        kr = np.empty((12, N, 3))
-        kv = np.empty((12, N, 3))
+        K = np.empty((13, 2 * N, 3))                           # dérivées des étages : vitesses puis accélérations
+        Kp = K.reshape(13, -1)
         for but in temps:
             sens = 1.0 if but >= t else -1.0
             while abs(but - t) > 1e-12:
@@ -1147,42 +1319,36 @@ class Integrateur:
                 if noeuds:                                     # pas assez court pour l'interpolation
                     P, V = self.table.pv(t)
                     for c in (TER, LUN):
-                        g = r - P[c]
-                        w = v - V[c]
+                        g = y[:N] - P[c]
+                        w = y[N:] - V[c]
                         lim = min(lim, 0.1 * math.sqrt(float(np.min(np.einsum('ij,ij->i', g, g)
                                                                     / np.einsum('ij,ij->i', w, w)))))
                 hh = sens * min(abs(h), abs(but - t), lim)
-                kr[0], kv[0] = v, a0
-                for s in range(1, 12):
-                    c = DOP_A[s, :s]
-                    dr = np.tensordot(c, kr[:s], 1)
-                    dv = np.tensordot(c, kv[:s], 1)
-                    kr[s] = v + hh * dv
-                    kv[s] = self.acc(t + DOP_C[s] * hh, r + hh * dr, kr[s], ng)
-                rn = r + hh * np.tensordot(DOP_B, kr, 1)
-                vn = v + hh * np.tensordot(DOP_B, kv, 1)
-                an = self.acc(t + hh, rn, vn, ng)
-                e5 = np.tensordot(DOP_E5[:12], kr, 1) + DOP_E5[12] * vn
-                e3 = np.tensordot(DOP_E3[:12], kr, 1) + DOP_E3[12] * vn
-                f5 = np.tensordot(DOP_E5[:12], kv, 1) + DOP_E5[12] * an
-                f3 = np.tensordot(DOP_E3[:12], kv, 1) + DOP_E3[12] * an
-                n5 = np.einsum('ij,ij->i', e5, e5) + np.einsum('ij,ij->i', f5, f5) * 1e2
-                n3 = np.einsum('ij,ij->i', e3, e3) + np.einsum('ij,ij->i', f3, f3) * 1e2
+                PP, VV = self.table.pv(t + hh * DOP_T)         # les planètes aux douze instants du pas, d'un seul coup
+                K[0, :N], K[0, N:] = y[N:], a0
+                for s in range(1, 13):
+                    z = y + hh * (DOP_L[s] @ Kp[:s]).reshape(2 * N, 3)
+                    K[s, :N] = z[N:]
+                    K[s, N:] = self.acc(t + DOP_T[s - 1] * hh, z[:N], z[N:], ng, (PP[s - 1], VV[s - 1]))
+                e5 = (DOP_E5 @ Kp).reshape(2 * N, 3)
+                e3 = (DOP_E3 @ Kp).reshape(2 * N, 3)
+                q5, q3 = np.einsum('ij,ij->i', e5, e5), np.einsum('ij,ij->i', e3, e3)
+                n5, n3 = q5[:N] + q5[N:] * 1e2, q3[:N] + q3[N:] * 1e2
                 er = abs(hh) * n5 / np.sqrt(np.maximum(n5 + 0.01 * n3, 1e-300)) / tol
                 er = float(np.max(er)) if N else 0.0
                 if er < 1.0 or abs(hh) < 1e-9:
                     t += hh
-                    r, v, a0 = rn, vn, an
+                    y, a0 = z, K[12, N:].copy()
                     if noeuds:
-                        nd.append((t, r, v, a0))
+                        nd.append((t, y[:N], y[N:], a0))
                     fac = min(5.0, 0.9 * max(er, 1e-10) ** -0.125)
                     if abs(hh) >= 0.999 * min(abs(h), lim) or fac < 1:
                         h = abs(hh) * fac
                 else:
                     h = abs(hh) * max(0.2, 0.9 * er ** -0.125)
             t = float(but)
-            R.append(r)
-            W.append(v)
+            R.append(y[:N])
+            W.append(y[N:])
         if noeuds:
             return nd
         return np.array(R).reshape(len(temps), N, 3), np.array(W).reshape(len(temps), N, 3)
@@ -1203,11 +1369,17 @@ class TrajectoireDense:
     def couvre(self, t):
         return self.t[0] <= t <= self.t[-1]
 
-    def pv(self, t):
-        i = int(np.clip(np.searchsorted(self.t, t) - 1, 0, len(self.t) - 2))
+    def pv(self, t, k=None):
+        """position et vitesse à l'instant t (N,3). Avec k : celles de l'objet k seul, t pouvant être un tableau (n) -> (n,3)."""
+        i = np.clip(np.searchsorted(self.t, t) - 1, 0, len(self.t) - 2)
         h = self.t[i + 1] - self.t[i]
         s = (t - self.t[i]) / h
-        r0, r1, v0, v1, a0, a1 = self.r[i], self.r[i + 1], self.v[i], self.v[i + 1], self.a[i], self.a[i + 1]
+        if k is None:
+            i = int(i)
+            r0, r1, v0, v1, a0, a1 = self.r[i], self.r[i + 1], self.v[i], self.v[i + 1], self.a[i], self.a[i + 1]
+        else:
+            r0, r1, v0, v1, a0, a1 = (x[j, k] for x in (self.r, self.v, self.a) for j in (i, i + 1))
+            h, s = np.asarray(h)[..., None], np.asarray(s)[..., None]
         s2 = s * s
         s3, s4, s5 = s2 * s, s2 * s2, s2 * s2 * s
         h1 = 10 * s3 - 15 * s4 + 6 * s5
@@ -1217,6 +1389,221 @@ class TrajectoireDense:
         w = d1 * (r1 - r0) / h + (1 - 18 * s2 + 32 * s3 - 15 * s4) * v0 + (-12 * s2 + 28 * s3 - 15 * s4) * v1 \
             + h * ((s - 4.5 * s2 + 6 * s3 - 2.5 * s4) * a0 + (1.5 * s2 - 4 * s3 + 2.5 * s4) * a1)
         return p, w
+
+
+class Balayage:
+    """Propagation de tout le catalogue par le processeur : même méthode que l'intégrateur (DOP853), mais les objets de même
+    rythme avancent ensemble sur une grille de temps commune, et seuls ceux dont l'erreur dépasse la tolérance sont repris
+    à pas plus fin (passage près d'une planète)."""
+    BLOC = 8192                                                # assez petit pour la mémoire cache, assez grand pour plusieurs fils
+    PAS = 40.0                                                 # plus grand pas, en jours
+
+    def __init__(self, table):
+        self.table = table
+        self.local = threading.local()
+
+    def _tampons(self, n):
+        """mémoire de travail du fil, réutilisée d'un pas à l'autre (l'allouer à chaque fois coûterait plus que le calcul)."""
+        q = getattr(self.local, "q", None)
+        if q is None or q.size < 151 * n:
+            q = self.local.q = np.empty(151 * max(n, self.BLOC))
+        l, a = [], 0
+        for f in ((13, 6), (11, 3), (11,), (11,), (3,), (3,), (2, 6)):
+            m = int(np.prod(f)) * n
+            l.append(q[a:a + m].reshape(f + (n,)))
+            a += m
+        return l
+
+    @staticmethod
+    def force(P, VS, t, y, a, d, d2, w, vs, x):
+        """accélérations d'un bloc. P (11, 3) commun à tous, ou (11, 3, n) ; y (6, n) ; a (3, n) en sortie. Le reste : tampons."""
+        np.subtract(P if P.ndim == 3 else P[:, :, None], y[None, :3], out=d)
+        np.einsum('bcn,bcn->bn', d, d, out=d2)
+        np.maximum(d2[TER], (0.9 * RT_AU) ** 2, out=d2[TER])
+        np.maximum(d2[LUN], (1500 / AU_KM) ** 2, out=d2[LUN])
+        np.sqrt(d2, out=w)
+        w *= d2
+        np.divide(GM[:, None], w, out=w)
+        np.einsum('bn,bcn->cn', w, d, out=a)
+        rs, r2 = d[SOL], d2[SOL]                               # relativité générale, comme l'intégrateur (rs : vers le Soleil)
+        np.subtract(y[3:], VS if VS.ndim == 2 else VS[:, None], out=vs)
+        k = w[SOL]
+        k *= 1 / C_AUJ ** 2
+        c = 4 * MU / np.sqrt(r2)
+        c -= np.einsum('cn,cn->n', vs, vs)
+        c *= k
+        rv = np.einsum('cn,cn->n', rs, vs)
+        a -= np.multiply(rs, c, out=x)
+        rv *= k
+        rv *= 4
+        a -= np.multiply(vs, rv, out=x)
+        dt2 = d2[TER]
+        if dt2.min() < 0.01 ** 2:                              # aplatissement de la Terre
+            i = np.flatnonzero(dt2 < 0.01 ** 2)
+            pz = np.array([2004.19 / 206264.806 * (t if np.ndim(t) == 0 else float(np.mean(t))) / 36525.0, 0.0, 1.0])
+            pz /= math.sqrt(float(pz @ pz))
+            g, rr = -d[TER][:, i], np.sqrt(dt2[i])
+            u = pz @ g / rr
+            c = 1.5 * J2T * GM[TER] * RT_AU ** 2 / rr ** 4
+            a[:, i] += c * (5 * u * u - 1) * g / rr - 2 * c * u * pz[:, None]
+
+    def pas(self, y, t, h, PV):
+        """un pas DOP853 pour un bloc. y (6, n). PV : les planètes aux treize instants du pas. -> état final, erreur."""
+        n = y.shape[1]
+        P, V = PV
+        K, d, d2, w, vs, x, e = self._tampons(n)
+        Kp = K.reshape(13, -1)
+        K[0, :3] = y[3:]
+        self.force(P[0], V[0], t, y, K[0, 3:], d, d2, w, vs, x)
+        z = np.empty((6, n))
+        zp = z.reshape(-1)
+        for s in range(1, 13):
+            np.dot(DOP_L[s], Kp[:s], out=zp)
+            z *= h
+            z += y
+            K[s, :3] = z[3:]
+            self.force(P[s], V[s], t + DOP_T[s - 1] * h, z, K[s, 3:], d, d2, w, vs, x)
+        np.dot(DOP_E, Kp, out=e.reshape(2, -1))
+        n5, n3 = np.einsum('ecn,ecn,c->en', e, e, np.array([1., 1., 1., 1e2, 1e2, 1e2]))
+        n3 *= 0.01
+        n3 += n5
+        np.maximum(n3, 1e-300, out=n3)
+        return z, np.abs(h) * n5 / np.sqrt(n3)
+
+    def planetes(self, t, h):
+        """positions des astres et vitesse du Soleil aux treize instants d'un pas ; t et h : scalaires ou tableaux (n)."""
+        if np.ndim(t) == 0:
+            P, V = self.table.pv(t + h * np.append(0.0, DOP_T))
+            return P, V[:, SOL]
+        u, inv = np.unique(t, return_inverse=True)             # époques diverses : une seule interpolation par époque
+        hu = np.empty(len(u))
+        hu[inv] = h
+        P, V = zip(*(self.table.pv(u + hu * c) for c in np.append(0.0, DOP_T)))
+        return [p[inv].transpose(1, 2, 0) for p in P], [v[inv, SOL].T for v in V]
+
+    def avance(self, y, t, h, tol, prof=0, PV=None):
+        """avance un bloc d'un pas h (scalaire ou tableau), en reprenant à demi-pas les objets trop imprécis."""
+        z, er = self.pas(y, t, h, PV or self.planetes(t, h))
+        k = np.flatnonzero(~(er < tol))
+        if len(k) and prof < 16:
+            tk, hk = (t, h) if np.ndim(t) == 0 else (t[k], h[k])
+            x = self.avance(y[:, k], tk, hk / 2, tol, prof + 1)
+            z[:, k] = self.avance(x, tk + hk / 2, hk / 2, tol, prof + 1)
+        return z
+
+    def poussee(self, t, x):
+        """attraction des planètes sur un bloc (3, n), dans le repère du Soleil. t : un instant, ou un par objet."""
+        P, _ = self.table.pv(t)
+        P = (P[..., 1:10, :] - P[..., :1, :])
+        i3 = GM[1:10] / np.einsum('...bc,...bc->...b', P, P) ** 1.5
+        ind = np.einsum('...b,...bc->...c', i3, P)             # le Soleil est attiré aussi
+        if P.ndim == 2:
+            d, ind = P[:, :, None] - x[None], ind[:, None]
+        else:
+            d, ind = P.transpose(1, 2, 0) - x[None], ind.T
+        d2 = np.einsum('bcn,bcn->bn', d, d)
+        return np.einsum('bn,bcn->cn', GM[1:10, None] / (d2 * np.sqrt(d2)), d) - ind
+
+    def saute(self, r, v, t0, T):
+        """avance de quelques jours des orbites héliocentriques tranquilles : Kepler, et les planètes au départ et à l'arrivée."""
+        R, V = np.empty_like(r), np.empty_like(v)
+
+        def un(a):
+            s = slice(a, a + 32768)
+            t = t0[s]
+            commun = np.ptp(t) == 0
+            t, h = (float(t[0]), float(T - t[0])) if commun else (t, T - t)
+            w = v[s].T + .5 * h * self.poussee(t, r[s].T)
+            if commun:
+                x, w = Serie(r[s], w.T, 0.0, 0.0).etat(h)
+            else:
+                x, w = (q.T for q in kepler(r[s], w.T, h))
+            R[s], V[s] = x.T, (w + .5 * h * self.poussee(float(T), x)).T
+        with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) - 1)) as ex:
+            list(ex.map(un, range(0, len(r), 32768)))
+        return R, V
+
+    def acceleration(self, t, r, v):
+        """accélérations (N, 3) d'un lot barycentrique à l'instant t."""
+        P, V = self.table.pv(float(t))
+        a = np.empty_like(r)
+        for i in range(0, len(r), self.BLOC):
+            s = slice(i, i + self.BLOC)
+            y = np.concatenate([r[s], v[s]], 1).T
+            K, d, d2, w, vs, x, _ = self._tampons(y.shape[1])
+            self.force(P, V[SOL], t, y, K[0, :3], d, d2, w, vs, x)
+            a[s] = K[0, :3].T
+        return a
+
+    def rythme(self, r, v):
+        """pas de base (jours) de chaque objet, d'après sa vitesse angulaire au périhélie ; r, v héliocentriques."""
+        h2 = np.einsum('ij,ij->i', r, r) * np.einsum('ij,ij->i', v, v) - np.einsum('ij,ij->i', r, v) ** 2
+        p = np.maximum(h2, 1e-30) / MU
+        e = np.sqrt(np.maximum(1 - p * (2 / np.sqrt(np.einsum('ij,ij->i', r, r)) - np.einsum('ij,ij->i', v, v) / MU), 0))
+        q = p / (1 + e)
+        return 0.32 * q * np.sqrt(q) / np.sqrt(MU * (1 + e))
+
+    def va(self, r, v, t0, T, rythme, tol=1e-11, progres=None, stop=None, fils=None):
+        """r, v barycentriques (N, 3) aux époques t0 (N) -> r, v à l'instant T (tableaux neufs)."""
+        T = float(T)
+        Y = np.concatenate([np.asarray(r, float), np.asarray(v, float)], 1).T.copy()       # (6, N)
+        d = T - np.asarray(t0, float)
+        # classes de pas : 40, 20, 10… jours, avant et après l'époque
+        cl = np.clip(np.ceil(np.log2(self.PAS / np.maximum(rythme, 1e-3))), 0, 14).astype(int)
+        fait, total = [0.0], max(float(np.abs(d).sum()), 1e-9)
+        taches = []
+        for c in np.unique(cl):
+            H = self.PAS / 2.0 ** c
+            for sens in (1.0, -1.0):
+                i = np.flatnonzero((cl == c) & (d * sens > 1e-12))
+                if not len(i):
+                    continue
+                nb = np.floor(np.abs(d[i]) / H * (1 + 1e-12)).astype(int)
+                i = i[np.lexsort((d[i], -nb))]                 # les plus anciens d'abord : à chaque pas, les actifs sont en tête
+                taches += [(i[a:a + self.BLOC], H * sens) for a in range(0, len(i), self.BLOC)]
+
+        def un(x):
+            i, h = x
+            if stop is not None and stop():
+                return
+            y, di = Y[:, i], d[i]
+            nb = np.floor(np.abs(di) / abs(h) * (1 + 1e-12)).astype(int)
+            reste = di - nb * h
+            k = np.flatnonzero(np.abs(reste) > 1e-12)
+            if len(k):                                         # chacun rejoint d'abord la grille commune
+                t, hk = (T - di)[k], reste[k]
+                if np.ptp(t) == 0:
+                    t, hk = float(t[0]), float(hk[0])
+                y[:, k] = self.avance(y[:, k], t, hk, tol)
+            for j in range(int(nb.max(initial=0)), 0, -1):
+                if stop is not None and stop():
+                    return
+                m = int(np.searchsorted(-nb, -j, "right"))     # objets encore en route
+                y[:, :m] = self.avance(y[:, :m], T - j * h, h, tol, 0, planetes(T - j * h, h))
+            Y[:, i] = y
+            fait[0] += float(np.abs(di).sum())
+            if progres:
+                progres(min(1.0, fait[0] / total))
+        memo = {}
+
+        def planetes(t, h):                                    # partagé entre les blocs : la grille est la même pour tous
+            x = memo.get((t, h))
+            if x is None:
+                x = self.planetes(t, h)
+                if len(memo) < 4000:
+                    memo[t, h] = x
+            return x
+        taches.sort(key=lambda x: -float(np.abs(d[x[0]]).max()) / abs(x[1]))                # les plus longs d'abord
+        n = fils or max(1, (os.cpu_count() or 2) - 1)
+        if n == 1 or len(taches) == 1:
+            for x in taches:
+                un(x)
+        else:
+            with ThreadPoolExecutor(n) as ex:
+                list(ex.map(un, taches))
+        if stop is not None and stop():
+            raise InterruptedError
+        return Y[:3].T.copy(), Y[3:].T.copy()
 
 
 # ============================================================================
@@ -1248,30 +1635,33 @@ class Site:
 class Repere:
     """Tout ce qui dépend de l'instant : temps, rotation terrestre, observateur."""
 
-    def __init__(self, eph, site, utc, dut1=0.0):
+    def __init__(self, eph, site, utc, dut1=0.0, pre=None):
         self.utc = float(utc)
         self.site = site
-        self.tdb = utc_vers_tdb(self.utc)
-        tt = self.utc + (_tai_moins_utc(self.utc) + 32.184) / 86400.0
-        ut1 = self.utc + dut1 / 86400.0
+        if pre is None:
+            self.tdb = utc_vers_tdb(self.utc)
+            tt = self.utc + (_tai_moins_utc(self.utc) + 32.184) / 86400.0
+            ut1 = self.utc + dut1 / 86400.0
+            self.npb = erfa.pnm06a(J2000, tt)                  # ICRS -> équateur et équinoxe vrais
+            self.gast = float(erfa.gst06(J2000, ut1, J2000, tt, self.npb))
+            self.P, self.V = eph.pv(self.tdb)
+        else:                                                  # valeurs calculées en série par reperes()
+            self.tdb, tt, ut1, self.npb, self.gast, self.P, self.V = pre
         self.tt, self.ut1 = tt, ut1
-        self.npb = erfa.pnm06a(J2000, tt)                      # ICRS -> équateur et équinoxe vrais
-        self.gast = float(erfa.gst06(J2000, ut1, J2000, tt, self.npb))
-        self.gmst82 = float(erfa.gmst82(J2000, ut1))
         c, s = math.cos(self.gast), math.sin(self.gast)
-        Rz = np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]])
-        self.c2t = Rz @ self.npb                               # GCRS -> ITRS (mouvement du pôle négligé)
-        self.P, self.V = eph.pv(self.tdb)
-        self.obs_geo = self.c2t.T @ site.xyz / AU_KM
-        w = np.array([0, 0, 7.292115855e-5 * 86400.0])
-        self.vobs_geo = self.c2t.T @ np.cross(w, site.xyz / AU_KM)
+        self.c2t = np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]]) @ self.npb     # GCRS -> ITRS (mouvement du pôle négligé)
+        x, y, z = site.xyz / AU_KM
+        w = 7.292115855e-5 * 86400.0
+        self.obs_geo, self.vobs_geo = np.array([[x, y, z], [-w * y, w * x, 0.0]]) @ self.c2t
         self.obs = self.P[TER] + self.obs_geo                  # barycentrique, au
         self.vobs = self.V[TER] + self.vobs_geo
         la, lo = site.lat * DEG, site.lon * DEG
-        est = np.array([-math.sin(lo), math.cos(lo), 0])
-        nord = np.array([-math.sin(la) * math.cos(lo), -math.sin(la) * math.sin(lo), math.cos(la)])
-        zen = np.array([math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la)])
-        self.enz = np.array([est, nord, zen]) @ self.c2t       # ICRS -> (est, nord, zénith)
+        sa, ca, so, co = math.sin(la), math.cos(la), math.sin(lo), math.cos(lo)
+        self.enz = np.array([[-so, co, 0], [-sa * co, -sa * so, ca], [ca * co, ca * so, sa]]) @ self.c2t       # ICRS -> (est, nord, zénith)
+
+    @property
+    def gmst82(self):
+        return float(erfa.gmst82(J2000, self.ut1))
 
     def altaz(self, u):
         """vecteurs unitaires ICRS -> hauteur, azimut (degrés). Sans réfraction."""
@@ -1297,6 +1687,37 @@ class Repere:
         return d
 
 
+def reperes(eph, site, utcs, dut1=0.0):
+    """un Repere par instant, calculés d'un seul coup : bien plus vite que l'un après l'autre."""
+    u = np.asarray(utcs, float).ravel()
+    if len(u) < 8:
+        return [Repere(eph, site, x, dut1) for x in u]
+    # précession-nutation et TDB - TT changent lentement : calculées toutes les 2 h 24 au plus, puis interpolées (0,0001″)
+    n = max(2, int(math.ceil(np.ptp(u) / .1)) + 1)
+    if n > len(u):
+        U, k, f = u, np.arange(len(u)), None
+    else:
+        U = np.linspace(u.min(), u.max() + 1e-9, n)
+        x = (u - U[0]) / (U[1] - U[0])
+        k = np.minimum(x.astype(int), n - 2)
+        f = x - k
+    dt = np.array([_tai_moins_utc(x) for x in U]) + 32.184
+    T = U + dt / 86400.0
+    M = erfa.pnm06a(J2000, T)
+    D = erfa.dtdb(J2000, T, 0.0, 0.0, 0.0, 0.0) / 86400.0
+    sauts = np.array([_tai_moins_utc(x) for x in u]) if np.ptp(dt) else np.full(len(u), dt[0] - 32.184)
+    tt = u + (sauts + 32.184) / 86400.0
+    if f is None:
+        npb, d = M, D
+    else:
+        npb = M[k] * (1 - f)[:, None, None] + M[k + 1] * f[:, None, None]
+        d = D[k] * (1 - f) + D[k + 1] * f
+    tdb, ut1 = tt + d, u + dut1 / 86400.0
+    gast = erfa.gst06(J2000, ut1, J2000, tt, npb)
+    P, V = eph.pv(tdb)
+    return [Repere(eph, site, u[i], dut1, (float(tdb[i]), float(tt[i]), float(ut1[i]), npb[i], float(gast[i]), P[i], V[i])) for i in range(len(u))]
+
+
 def vec_radec(d):
     n = np.sqrt((d ** 2).sum(-1))
     return np.arctan2(d[..., 1], d[..., 0]) / DEG % 360, np.arcsin(np.clip(d[..., 2] / n, -1, 1)) / DEG, n
@@ -1320,6 +1741,113 @@ def magnitude_hg(H, G, r, delta, Rs):
     p1 = np.exp(-3.33 * ta ** 0.63)
     p2 = np.exp(-1.87 * ta ** 1.22)
     return H + 5 * np.log10(r * delta) - 2.5 * np.log10(np.maximum((1 - G) * p1 + G * p2, 1e-12))
+
+
+def magnitude_vite(H, G, r, delta, Rs):
+    """magnitude_hg pour de grands tableaux : fonctions en simple précision (écart sous 0,0001 magnitude)."""
+    x = 2 * r * delta
+    c = (r * r + delta * delta - Rs * Rs) / x
+    np.clip(c, -1, 1, out=c)
+    with np.errstate(divide="ignore"):
+        l = np.float32(.5) * np.log(((1 - c) / (1 + c + 1e-12)).astype('f4'))              # logarithme de tan(phase / 2)
+    a, b = np.exp(np.float32(-3.33) * np.exp(np.float32(.63) * l)), np.exp(np.float32(-1.87) * np.exp(np.float32(1.22) * l))
+    a = np.maximum((1 - G) * a + G * b, np.float32(1e-12))
+    return H + np.float32(5) * np.log10(x.astype('f4') * np.float32(.5)) - np.float32(2.5) * np.log10(a)
+
+
+class Serie:
+    """Positions apparentes d'un lot d'objets autour d'un état connu (héliocentrique). Le mouvement képlérien est développé
+    jusqu'à la puissance 6 du temps : exact à mieux que 0,0001″ pendant les quelques jours où on s'en sert, sans résoudre
+    l'équation de Kepler à chaque image. Celle-ci reste employée pour les rares objets trop rapides."""
+
+    def __init__(self, r, v, H, G):
+        self.r, self.v = np.asarray(r, float), np.asarray(v, float)
+        self.X, self.V = np.ascontiguousarray(self.r.T), np.ascontiguousarray(self.v.T)
+        self.H, self.G = np.asarray(H, 'f4'), np.asarray(G, 'f4')
+        r2 = np.einsum('cn,cn->n', self.X, self.X)
+        i2 = 1 / r2
+        self.u = u = MU * i2 * np.sqrt(i2)
+        p = np.einsum('cn,cn->n', self.X, self.V) * i2
+        q = np.einsum('cn,cn->n', self.V, self.V) * i2 - u
+        p2 = p * p
+        up, u2 = u * p, u * u
+        # f = 1 + f2 t² + … + f6 t⁶ ; g = t + g3 t³ + … + g6 t⁶
+        self.C = np.stack([-u / 2, up / 2, (3 * u * q - 15 * u * p2 + u2) / 24, (7 * up * p2 - 3 * up * q - u2 * p) / 8,
+                           (u * (630 * p2 * q - 45 * q * q - 945 * p2 * p2) + u2 * (210 * p2 - 24 * q) - u2 * u) / 720,
+                           -u / 6, up / 4, (9 * u * q - 45 * u * p2 + u2) / 120, (210 * up * p2 - 90 * up * q - 15 * u2 * p) / 360])
+
+    def etat(self, t):
+        """position et vitesse (3, n) t jours plus tard ; t : un nombre."""
+        a = np.array([t ** k for k in range(7)])
+        W = np.zeros((4, 9))
+        W[0, :5], W[1, 5:] = a[2:], a[3:]
+        W[2, :5], W[3, 5:] = np.arange(2, 7) * a[1:6], np.arange(3, 7) * a[2:6]
+        f, g, fd, gd = W @ self.C
+        f += 1
+        g += t
+        gd += 1
+        x, w = self.X * f + self.V * g, self.X * fd + self.V * gd
+        k = np.flatnonzero(self.u * (t * t) > .004)
+        if len(k):
+            a, b = kepler(self.r[k], self.v[k], t)
+            x[:, k], w[:, k] = a.T, b.T
+        return x, w
+
+    def geometrie(self, t, obs_h, vsol):
+        """-> vecteur topocentrique astrométrique (3, n), distance à l'observateur, distance au Soleil."""
+        x, w = self.etat(t)
+        r2 = np.einsum('cn,cn->n', x, x)
+        rh = np.sqrt(r2)
+        q = (-.5 * MU / C_AUJ ** 2) / (r2 * rh)
+        o = np.asarray(obs_h, float)[:, None]
+        w = w + np.asarray(vsol, float)[:, None]
+        w /= C_AUJ
+        d = x - o
+        l = np.sqrt(np.einsum('cn,cn->n', d, d))               # distance, donc temps de lumière
+        for _ in range(2):
+            d = x * (1 + l * l * q) - w * l - o
+            l = np.sqrt(np.einsum('cn,cn->n', d, d))
+        return d, l, rh
+
+    def apparentes(self, t, obs_h, vsol, distance=False):
+        """-> (n, 4) float32 : direction topocentrique astrométrique et magnitude ; avec distance=True, la distance en plus."""
+        d, l, rh = self.geometrie(t, obs_h, vsol)
+        s = np.empty((len(l), 4), 'f4')
+        s[:, :3] = (d / l).T
+        s[:, 3] = magnitude_vite(self.H, self.G, rh, l, math.sqrt(float(np.dot(obs_h, obs_h))))
+        return (s, l) if distance else s
+
+
+def planete_vue(lunes, i, rep):
+    """le Soleil, la Lune ou une planète, vu de l'observateur à l'instant rep."""
+    P, V, S = rep.P[i], rep.V[i], rep.P[SOL]
+    d = P - rep.obs
+    h = P - S
+    a = h * (-.5 * MU / max(norme(h), 1e-3) ** 3) if i not in (SOL, LUN) else 0.0 * h      # demi-accélération vers le Soleil
+    for _ in range(3):                                     # l'astre à l'instant où il a émis la lumière reçue maintenant
+        lt = norme(d) / C_AUJ
+        bary = P - V * lt + a * (lt * lt)
+        d = bary - rep.obs
+    vbary = V - a * (2 * lt)
+    centre = bary                                          # DE440 donne le barycentre du système
+    if i in CENTRE_DE:                                     # le centre de la planète elle-même, si le JPL l'a donné
+        off = lunes.rel(CENTRE_DE[i], rep.tdb - lt)
+        if off is not None:
+            centre = bary + off
+    d = centre - rep.obs
+    dl = norme(d)
+    h = centre - S
+    rs = norme(h)
+    sol = S - rep.obs
+    Rs = norme(sol)
+    ph = 0.0 if i == SOL else math.degrees(math.acos(max(-1, min(1, (rs * rs + dl * dl - Rs * Rs) / (2 * rs * dl)))))
+    a = 5 * math.log10(max(rs * dl, 1e-9)) if i != SOL else 0
+    mag = {SOL: -26.7, LUN: 0.23 + a + 0.026 * ph + 4e-9 * ph ** 4, MER: -0.60 + a + 0.0498 * ph - 0.000488 * ph ** 2 + 3.02e-6 * ph ** 3,
+           VEN: -4.38 + a + 0.0104 * ph, MAR: -1.6 + a + 0.0227 * ph, JUP: -9.4 + a + 0.005 * ph, SAT: -8.95 + a + 0.03 * ph,
+           URA: -7.1 + a, NEP: -6.9 + a, PLU: -1.0 + a}[i]
+    return {"bary": bary, "vbary": vbary, "i": i, "nom": NOMS_CORPS[i], "vec": d / dl, "delta": dl, "r": rs, "mag": mag, "phase": ph,
+            "diam": 2 * math.degrees(math.asin(min(1, RAYONS_KM[i] / AU_KM / dl))) * 3600, "sol": sol / Rs,
+            "lum": -h / rs if i != SOL else -d / dl, "t": rep.tdb - dl / C_AUJ}
 # ============================================================================
 #  5. NOYAUX CUDA (compilés à la volée par CuPy)
 # ============================================================================
@@ -1518,6 +2046,8 @@ class Calcul:
                 self.detail = traceback.format_exc()
                 print("CUDA inactif :\n" + self.detail)
         self.integ = Integrateur(table)
+        self.bal = Balayage(table)
+        self.arret = lambda: False                             # remplacé par le moteur : interrompt un long calcul à la fermeture
 
     def _tables_gpu(self):
         cp = self.cp
@@ -1528,6 +2058,7 @@ class Calcul:
     def change_table(self, table):
         self.table = table
         self.integ.table = table
+        self.bal = Balayage(table)                             # neuf : un calcul en cours garde son ancienne table
         if self.gpu:
             self._tables_gpu()
 
@@ -1553,64 +2084,29 @@ class Calcul:
             cp.cuda.get_current_stream().synchronize()
             return R, V
         R, V = np.array(r, float), np.array(v, float)
-        ordre = np.argsort(np.abs(T - t0), kind='stable')
-        blocs = [ordre[a:a + 20000] for a in range(0, N, 20000)]
-        fait = [0]
-
-        def un(ix):
-            R[ix], V[ix] = kepler(R[ix], V[ix], T - t0[ix]) if deux_corps else self._avance_cpu(R[ix], V[ix], t0[ix], T)
-            fait[0] += len(ix)
-            if progres:
-                progres(fait[0] / N)
-        with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) - 1)) as ex:
-            list(ex.map(un, blocs))
+        loin = np.abs(T - t0) > 4000                           # objets perdus depuis longtemps : deux corps, comme sur la carte
+        k = np.arange(N) if deux_corps else np.flatnonzero(loin)
+        for a in range(0, len(k), 50000):
+            i = k[a:a + 50000]
+            R[i], V[i] = kepler(R[i], V[i], T - t0[i])
+            if progres and deux_corps:
+                progres((a + len(i)) / N)
+        k = np.flatnonzero(~loin & (t0 != T))
+        if deux_corps or not len(k):
+            return R, V
+        rythme = self.bal.rythme(R[k], V[k])
+        court = (np.abs(T - t0[k]) <= 5) & (rythme >= 40)      # ceinture, quelques jours seulement : méthode légère
+        if court.any():
+            i = k[court]
+            R[i], V[i] = self.bal.saute(R[i], V[i], t0[i], T)
+            k, rythme = k[~court], rythme[~court]
+            if not len(k):
+                return R, V
+        P, W = self.table_eph(t0[k])
+        x, w = self.bal.va(R[k] + P, V[k] + W, t0[k], T, rythme, progres=progres, stop=self.arret)
+        P, W = self.eph.pv(float(T))
+        R[k], V[k] = x - P[SOL], w - W[SOL]
         return R, V
-
-    def _avance_cpu(self, r, v, t0, T):
-        dt = T - t0
-        loin = np.abs(dt) > 4000
-        if loin.any():
-            r[loin], v[loin] = kepler(r[loin], v[loin], dt[loin])
-        p = np.where(~loin & (dt != 0))[0]
-        if not len(p):
-            return r, v
-        x, w, t, d = r[p], v[p], t0[p], dt[p]
-        h = np.cross(x, w)
-        pp = (h ** 2).sum(1) / MU
-        ia = 2 / np.sqrt((x ** 2).sum(1)) - (w ** 2).sum(1) / MU
-        e = np.sqrt(np.maximum(1 - pp * ia, 0))
-        q = pp / (1 + e)
-        hm = np.clip(0.025 * q ** 1.5 / np.sqrt(MU * (1 + e)), 0.02, 12)
-        nb = np.maximum(np.ceil(np.abs(d) / hm), 1).astype(int)
-        for lo, hi in ((0, 8), (8, 16), (16, 32), (32, 64), (64, 128), (128, 512), (512, 10 ** 9)):
-            g = np.where((nb > lo) & (nb <= hi))[0]
-            if not len(g):
-                continue
-            m = int(nb[g].max())
-            s = d[g] / m
-            xg, wg, tg = x[g], w[g], t[g]
-            wg = wg + (.5 * s)[:, None] * self._pert(tg, xg)
-            for k in range(1, m + 1):
-                xg, wg = kepler(xg, wg, s)
-                wg = wg + ((.5 if k == m else 1.) * s)[:, None] * self._pert(tg + k * s, xg)
-            x[g], w[g] = xg, wg
-        r[p], v[p] = x, w
-        return r, v
-
-    def _pert(self, t, r):
-        tb = self.table
-        u, inv = np.unique(t, return_inverse=True)
-        if len(u) > 2000:                                      # époques très diverses : pas de 0,01 j
-            u, inv = np.unique(np.round(t, 2), return_inverse=True)
-        a = np.zeros_like(r)
-        P = np.array([tb.pv(x)[0] for x in u])
-        P = P[:, 1:10] - P[:, :1]
-        i3 = GM[1:10] / ((P ** 2).sum(2) ** 1.5)
-        for b in range(9):
-            p = P[:, b][inv]
-            d = p - r
-            a += GM[b + 1] * d / ((d ** 2).sum(1) ** 1.5)[:, None] - i3[:, b][inv][:, None] * p
-        return a
 
     # -- positions apparentes pour l'affichage -------------------------------------------------
     def positions(self, r, v, H, G, dt, obs_h, vsol):
@@ -1624,20 +2120,17 @@ class Calcul:
                        np.float64(dt), cp.asarray(obs_h), cp.asarray(vsol), np.float64(MU), np.float64(C_AUJ), out))
             return cp.asnumpy(out)
         out = np.empty((N, 4), 'f4')
+        H, G = np.asarray(H, 'f4'), np.asarray(G, 'f4')
 
         def un(a):
-            b = min(N, a + 50000)
-            x, w = kepler(r[a:b], v[a:b], dt)
-            q = -MU / ((x ** 2).sum(1) ** 1.5)
-            d = x - obs_h
-            for _ in range(2):
-                lt = np.sqrt((d ** 2).sum(1)) / C_AUJ
-                d = x * (1 + .5 * lt * lt * q)[:, None] - (w + vsol) * lt[:, None] - obs_h
-            dl = np.sqrt((d ** 2).sum(1))
-            out[a:b, :3] = d / dl[:, None]
-            out[a:b, 3] = magnitude_hg(H[a:b], G[a:b], np.sqrt((x ** 2).sum(1)), dl, math.sqrt(float(obs_h @ obs_h)))
+            s = slice(a, a + 65536)
+            out[s] = Serie(r[s], v[s], H[s], G[s]).apparentes(dt, obs_h, vsol)
+        if N <= 65536:
+            if N:
+                un(0)
+            return out
         with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) - 1)) as ex:
-            list(ex.map(un, range(0, N, 50000)))
+            list(ex.map(un, range(0, N, 65536)))
         return out
 
     # -- intégration précise d'un lot (NEO, comètes, candidats) ----------------------------------
@@ -1668,17 +2161,31 @@ class Calcul:
                 if progres:
                     progres(min(1.0, a / N))
             return oR, oV
-        # processeur : propagation rapide à pas fin (les passages proches sont traités à part)
-        Ps, Vs = self.table_eph(t0)
-        x, w = r - Ps, v - Vs
-        t = t0
-        for k, T in enumerate(noeuds):
-            x, w = self.avance(x, w, t, T)
-            t = np.full(N, float(T))
-            P, V = self.table.pv(T)
-            oR[k], oV[k] = x + P[SOL], w + self.vsol(T)
-            if progres:
-                progres((k + 1) / K)
+        # processeur : même intégration. Un nœud sur quatre suffit à la plupart, les autres sont interpolés (quintique d'Hermite)
+        noeuds = np.asarray(noeuds, float)
+        P, W = self.table_eph(t0)
+        rythme = self.bal.rythme(r - P, v - W)
+        fait = 0
+        for i, saut in ((np.flatnonzero(rythme >= 8), 4), (np.flatnonzero(rythme < 8), 1)):      # près du Soleil : tous les nœuds
+            if not len(i):
+                continue
+            l = list(range(0, K, saut)) + ([K - 1] if (K - 1) % saut else [])
+            nd, x, w, t = [], r[i], v[i], t0[i]
+            for k in l:
+                T = float(noeuds[k])
+                x, w = self.bal.va(x, w, t, T, rythme[i], tol=max(tol, 1e-12), stop=self.arret)
+                t = np.full(len(i), T)
+                oR[k, i], oV[k, i] = x, w
+                if saut > 1:
+                    nd.append((T, x, w, self.bal.acceleration(T, x, w)))
+                if progres:
+                    progres((fait + len(i) * (k + 1) / K) / N)
+            fait += len(i)
+            if saut > 1 and K > 1:
+                traj = TrajectoireDense(nd)
+                for k in range(K):
+                    if k not in l:
+                        oR[k, i], oV[k, i] = traj.pv(float(noeuds[k]))
         return oR, oV
 
     def ramene(self, r, v, t0, a, b, loin=4000.0):
@@ -1709,21 +2216,27 @@ NOMS_CLASSES = ["NEO", "croiseur de Mars", "ceinture principale", "troyen ou Hil
 
 def _nombre(bloc, c0, c1):
     """Lit d'un coup une colonne à virgule fixe (colonnes c0..c1 exclues) d'un bloc d'octets (N, L)."""
-    z = bloc[:, c0:c1]
-    N, w = z.shape
-    val = np.zeros(N)
-    pt = np.full(N, -1)
-    neg = (z == 45).any(1)
-    vu = np.zeros(N, bool)
-    for k in range(w):
-        c = z[:, k]
-        d = (c >= 48) & (c <= 57)
-        val = np.where(d, val * 10 + (c.astype(np.int16) - 48), val)
-        vu |= d
-        pt = np.where(c == 46, 0, np.where(d & (pt >= 0), pt + 1, pt))
-    val = val / 10.0 ** np.maximum(pt, 0)
-    val[neg] *= -1
-    val[~vu] = np.nan
+    N, w = len(bloc), c1 - c0
+    val = np.empty(N)
+    for a in range(0, N, 65536):
+        z = np.ascontiguousarray(bloc[a:a + 65536, c0:c1])
+        pt = z == 46
+        c = int(pt.sum(0).argmax())                            # place de la virgule, la même sur toutes les lignes ou presque
+        d = z - 48                                             # octets sans signe : tout ce qui n'est pas un chiffre dépasse 9
+        ch = d < 10
+        d[~ch] = 0
+        poids = 10.0 ** np.array([w - 2 - k if k < c else w - 1 - k for k in range(w)])
+        poids[c] = 0
+        v = d.astype(float) @ poids / 10.0 ** (w - 1 - c)      # entier exact, divisé une seule fois
+        v[(z == 45).any(1)] *= -1
+        vu = ch.any(1)
+        v[~vu] = np.nan
+        for k in np.flatnonzero(vu & ((pt.sum(1) != 1) | ~pt[:, c])):        # ligne d'une autre forme
+            try:
+                v[k] = float(z[k].tobytes())
+            except ValueError:
+                v[k] = np.nan
+        val[a:a + 65536] = v
     return val
 
 
@@ -1776,10 +2289,13 @@ def depaquette(s):
 
 class Mpcorb:
     """Catalogue MPCORB complet, sous forme de tableaux prêts pour le calcul."""
-    CHAMPS = ("r", "v", "ep", "H", "G", "cl", "nom", "arc")
+    CHAMPS = ("r", "v", "ep", "H", "G", "cl", "nom")
 
     def __init__(self):
         self.N = 0
+        self.cle = ""                                          # taille et date du fichier lu
+        self._index, self._courts = None, {}
+        self.depart = self.depart_neo = None                   # état du catalogue enregistré lors d'une séance précédente
 
     @staticmethod
     def lire(chemin, cache, progres=None):
@@ -1787,13 +2303,16 @@ class Mpcorb:
         cle = f"v3-{st.st_size}-{int(st.st_mtime)}"
         base = os.path.join(cache, "mpcorb")
         m = Mpcorb()
+        m.cle = cle
         try:
             with open(base + ".json", encoding="utf-8") as f:
                 if json.load(f)["cle"] == cle:
-                    for c in Mpcorb.CHAMPS:
-                        setattr(m, c, np.load(f"{base}_{c}.npy"))
-                    m._fini(chemin, st)
-                    return m
+                    with ThreadPoolExecutor(4) as ex:
+                        for c, x in zip(Mpcorb.CHAMPS, ex.map(lambda c: np.load(f"{base}_{c}.npy"), Mpcorb.CHAMPS)):
+                            setattr(m, c, x)
+                    if len({len(getattr(m, c)) for c in Mpcorb.CHAMPS}) == 1:
+                        m._fini(chemin, st)
+                        return m
         except Exception:
             pass
         if progres:
@@ -1802,27 +2321,34 @@ class Mpcorb:
             data = f.read()
         i = data.find(b"\n----------")
         j = data.find(b"\n", i + 1) + 1 if i >= 0 else 0
-        corps = data[j:].replace(b"\r", b"") if b"\r" in data[:5000] else data[j:]
-        blocs = []
-        for sec in corps.split(b"\n\n"):
-            sec = sec.strip(b"\n")
-            if len(sec) < 150:
+        if b"\r" in data[:5000]:
+            data, j = data[j:].replace(b"\r", b""), 0
+        if not data.endswith(b"\n"):
+            data += b"\n"
+        o, blocs = np.frombuffer(data, np.uint8), []
+        while j < len(data):                                   # sections séparées par une ligne vide, lues sans les recopier
+            if data[j] == 10:
+                j += 1
                 continue
-            L = sec.find(b"\n") + 1
-            if L > 0 and (len(sec) + 1) % L == 0:
-                a = np.frombuffer(sec + b"\n", np.uint8).reshape(-1, L)
-                if (a[:, -1] == 10).all():
-                    blocs.append(a[:, :202] if L >= 203 else np.pad(a[:, :-1], ((0, 0), (0, 203 - L)), constant_values=32))
-                    continue
-            lig = [x.ljust(202)[:202] for x in sec.split(b"\n") if len(x) > 100]
-            blocs.append(np.frombuffer(b"".join(lig), np.uint8).reshape(-1, 202))
+            k = data.find(b"\n\n", j) + 1 or len(data)
+            L = data.find(b"\n", j) + 1 - j
+            a = o[j:k].reshape(-1, L) if (k - j) % L == 0 else None
+            if k - j < 150:
+                pass
+            elif a is not None and (a[:, -1] == 10).all():
+                blocs.append(a[:, :202] if L >= 203 else np.pad(a[:, :-1], ((0, 0), (0, 203 - L)), constant_values=32))
+            else:
+                lig = [x.ljust(202)[:202] for x in data[j:k].split(b"\n") if len(x) > 100]
+                blocs.append(np.frombuffer(b"".join(lig), np.uint8).reshape(-1, 202))
+            j = k
+        if not blocs:
+            raise ValueError("ce fichier n'est pas au format MPCORB")
         b = np.concatenate(blocs)
-        del data, corps
+        del data, o, blocs
         if progres:
             progres(0.35, "Conversion des éléments orbitaux…")
-        M, w, om, inc = (_nombre(b, x, y) for x, y in ((26, 35), (37, 46), (48, 57), (59, 68)))
-        e, a = _nombre(b, 70, 79), _nombre(b, 92, 103)
-        H, G = _nombre(b, 8, 13), _nombre(b, 14, 19)
+        with ThreadPoolExecutor(min(8, os.cpu_count() or 2)) as ex:
+            M, w, om, inc, e, a, H, G = ex.map(lambda x: _nombre(b, *x), ((26, 35), (37, 46), (48, 57), (59, 68), (70, 79), (92, 103), (8, 13), (14, 19)))
         ok = np.isfinite(M + w + om + inc + e + a) & (e < 1) & (a > 0)
         b, M, w, om, inc, e, a, H, G = (x[ok] for x in (b, M, w, om, inc, e, a, H, G))
         m.ep = _epoque(b[:, 20:25])
@@ -1840,7 +2366,6 @@ class Mpcorb:
                          CL_LOIN).astype(np.uint8)
         nm = b[:, 166:194].copy()
         m.nom = nm
-        m.arc = b[:, 122:136].copy()
         m._fini(chemin, st)
         if progres:
             progres(0.9, "Enregistrement du cache…")
@@ -1860,10 +2385,41 @@ class Mpcorb:
         self.chemin = chemin
         self.date = datetime.datetime.fromtimestamp(st.st_mtime)
         self.neo = np.where(self.cl == CL_NEO)[0]
-        up = self.nom.copy()
-        mi = (up >= 97) & (up <= 122)
-        up[mi] -= 32
-        self.index = np.concatenate([up, np.full((self.N, 1), 10, np.uint8)], 1).tobytes()
+        self.pas_neo = self.cl != CL_NEO
+
+    @property
+    def index(self):
+        """tous les noms en majuscules, un par ligne : préparé à la première recherche."""
+        if self._index is None:
+            up = np.empty((self.N, self.nom.shape[1] + 1), np.uint8)
+            up[:, :-1] = self.nom
+            up[:, -1] = 10
+            up -= ((up >= 97) & (up <= 122)).view(np.uint8) << 5
+            self._index = up.tobytes()
+        return self._index
+
+    def indice(self, nom):
+        """rang de l'astéroïde qui porte ce nom, même s'il a reçu entre-temps un numéro ou un nom ; None s'il a disparu."""
+        m = re.match(r"\(\d+\)", nom)
+        q, k = (m[0] if m else nom).upper().encode("latin-1", "ignore"), 0
+        while q:
+            k = self.index.find(q, k)
+            if k < 0:
+                break
+            i = k // (self.nom.shape[1] + 1)
+            if m or re.sub(r"^\(\d+\) *", "", self.nom_de(i)).upper() == nom.upper():
+                return i
+            k += 1
+        return None
+
+    def court(self, i):
+        """nom écrit sur la carte : sans numéro quand il y a un vrai nom."""
+        t = self._courts.get(i)
+        if t is None:
+            if len(self._courts) > 5000:
+                self._courts.clear()
+            t = self._courts[i] = re.sub(r"^\(\d+\) (?=.*[a-z])", "", self.nom_de(i))
+        return t
 
     def nom_de(self, i):
         return re.sub(r"\s+", " ", self.nom[i].tobytes().decode("latin-1").strip())
@@ -1945,6 +2501,8 @@ class Satellites:
         if chemin.lower().endswith(".zip"):
             with zipfile.ZipFile(chemin) as z:
                 n = [x for x in z.namelist() if x.lower().endswith((".txt", ".tle"))][0]
+                if z.getinfo(n).file_size > 1 << 28:
+                    raise ValueError("fichier de satellites démesuré")
                 lig = z.read(n).decode("latin-1").splitlines()
         else:
             with open(chemin, encoding="latin-1") as f:
@@ -1972,9 +2530,18 @@ class Satellites:
         s.date = datetime.datetime.fromtimestamp(os.path.getmtime(chemin))
         return s
 
-    def positions(self, rep, idx=None):
+    def proches(self, rep, duree):
+        """satellites qui peuvent être au-dessus de l'horizon à moins de duree secondes de cet instant : rangs, puis positions.
+        Un satellite ne change pas de hauteur plus vite que sa vitesse, celle du sol et la rotation du zénith réunies."""
+        d, ecl, ok, v = self.positions(rep, vitesse=True)
+        h, l = d @ rep.enz[2], np.sqrt(np.einsum('ij,ij->i', d, d))
+        i = np.flatnonzero(ok & (h > -duree * 1.1 * (np.sqrt(np.einsum('ij,ij->i', v, v)) + .5 + l * 7.3e-5) - 50))
+        return i, (d[i], ecl[i], ok[i])
+
+    def positions(self, rep, idx=None, arr=None, vitesse=False):
         """-> vecteurs topocentriques astrométriques (N,3) en km, éclairé (bool), valide (bool)."""
-        arr = self.arr if idx is None else SatrecArray([self.sats[i] for i in idx])
+        if arr is None:
+            arr = self.arr if idx is None else SatrecArray([self.sats[i] for i in idx])
         j = math.floor(rep.utc)
         e, r, v = arr.sgp4(np.array([J2000 + j]), np.array([rep.utc - j]))
         r, v = r[:, 0], v[:, 0]                                # TEME, km et km/s
@@ -1992,7 +2559,19 @@ class Satellites:
         us = us / np.linalg.norm(us)
         p = g @ us
         perp = np.sqrt(np.maximum((g ** 2).sum(1) - p * p, 0))
-        return d, ~((p < 0) & (perp < 6378.0)), ok
+        o = (d, ~((p < 0) & (perp < 6378.0)), ok)
+        return o + (w,) if vitesse else o
+
+
+def enregistre(f, a):
+    """écrit un tableau d'un coup : jamais de fichier à moitié écrit, même si le programme est fermé à ce moment-là."""
+    try:
+        with open(f + ".tmp", "wb") as g:
+            np.save(g, a)
+        os.replace(f + ".tmp", f)
+        return True
+    except OSError:
+        return False
 
 
 class EtoilesAstap:
@@ -2066,16 +2645,23 @@ class EtoilesAstap:
     def ensemble(self, cache, par_tuile=700):
         """Étoiles les plus brillantes de tout le ciel, pour les grands champs."""
         f = os.path.join(cache, f"etoiles_{self.base}_{par_tuile}.npy")
-        if os.path.exists(f):
-            return np.load(f)
+        try:
+            a = np.load(f)
+            if a.ndim == 2 and a.shape[1] == 4 and len(a):
+                return a
+        except (OSError, ValueError, EOFError):                # absent ou abîmé : refait
+            pass
+
+        def lit(i):
+            try:
+                return self.tuile(i, par_tuile)
+            except (OSError, ValueError, IndexError):
+                return np.zeros((0, 4), 'f4')
         with ThreadPoolExecutor(8) as ex:
-            l = list(ex.map(lambda i: self.tuile(i, par_tuile), range(len(self.cles))))
+            l = list(ex.map(lit, range(len(self.cles))))
         a = np.concatenate(l)
         a = a[np.argsort(a[:, 3], kind='stable')]
-        try:
-            np.save(f, a)
-        except OSError:
-            pass
+        enregistre(f, a)
         return a
 
     def visibles(self, centre, demi):
@@ -2129,16 +2715,26 @@ class Galaxies:
         self.f = os.path.join(dossier, "galaxies.bin")
         self.fi = os.path.join(dossier, "galaxies_index.npy")
         self.nb, self.cum = _gal_cellules()
-        self.N = 0
-        if os.path.exists(self.f) and os.path.exists(self.fi):
-            self.ix = np.load(self.fi)
-            self.N = int(self.ix[-1])
-            if os.path.getsize(self.f) != self.N * GAL_DT.itemsize:
-                self.N = 0
-            self.d = np.memmap(self.f, GAL_DT, "r") if self.N else None
+        self.ouvre()
+        Galaxies.ouvertes.add(self)
         de = np.repeat(np.arange(GAL_NDEC) - 89.5, self.nb)
         ra = np.concatenate([(np.arange(n) + .5) * 360 / n for n in self.nb])
         self.centres = radec_vec(ra, de)
+
+    ouvertes = weakref.WeakSet()
+    verrou = threading.RLock()                                 # tenu pendant une lecture, et pendant le remplacement du fichier
+
+    def ouvre(self):
+        self.N, self.d = 0, None
+        try:
+            ix = np.load(self.fi)
+            if len(ix) == self.cum[-1] + 1 and ix[-1] and os.path.getsize(self.f) == int(ix[-1]) * GAL_DT.itemsize:
+                self.d = np.memmap(self.f, GAL_DT, "r")
+                self.ix, self.N = ix, int(ix[-1])
+        except FileNotFoundError:
+            pass
+        except Exception:                                      # index abîmé : la carte s'ouvre quand même, sans ces galaxies
+            traceback.print_exc()
 
     @staticmethod
     def cellule(ra, de, nb, cum):
@@ -2174,7 +2770,6 @@ class Galaxies:
             o = np.load(m, mmap_mode="r")
             compte += np.bincount(self.cellule(o["ra"], o["de"], self.nb, self.cum), minlength=nc)
         ix = np.concatenate([[0], np.cumsum(compte)])
-        self.d = None
         tmp = self.f + ".tmp"
         d = np.memmap(tmp, GAL_DT, "w+", shape=(max(int(ix[-1]), 1),))
         pos = ix[:-1].copy()
@@ -2195,20 +2790,26 @@ class Galaxies:
                 d[ix[a]:ix[a + 1]] = z[np.argsort(z["mag"], kind="stable")]
         d.flush()
         del d
-        os.replace(tmp, self.f)
-        np.save(self.fi, ix)
-        self.__init__(os.path.dirname(self.f))
+        with Galaxies.verrou:                                  # Windows refuse de remplacer un fichier encore ouvert : tous le lâchent d'abord
+            for g in list(Galaxies.ouvertes):
+                g.N, g.d = 0, None
+            os.replace(tmp, self.f)
+            if not enregistre(self.fi, ix):
+                raise IOError("index des galaxies impossible à écrire")
+            for g in list(Galaxies.ouvertes):
+                g.ouvre()
 
     def champ(self, centre, demi, mlim=99.0, maxi=400000):
         """galaxies d'un champ circulaire (demi en radians) -> tableau GAL_DT."""
-        if not self.N:
-            return np.zeros(0, GAL_DT)
-        ang = np.arccos(np.clip(self.centres @ centre, -1, 1))
-        k = np.where(ang < demi + 0.75 * DEG)[0]
+        k = np.flatnonzero(self.centres @ centre > math.cos(min(demi + 0.75 * DEG, math.pi)))
         l = []
-        for c in k:
-            z = self.d[self.ix[c]:self.ix[c + 1]]
-            l.append(np.array(z[:np.searchsorted(z["mag"], mlim * 10, "right")]))
+        with Galaxies.verrou:
+            if not self.N:
+                return np.zeros(0, GAL_DT)
+            lim = np.uint8(min(max(math.floor(mlim * 10 + 1e-9), 0), 255))
+            for c in k:
+                z = self.d[self.ix[c]:self.ix[c + 1]]
+                l.append(np.array(z[:np.searchsorted(z["mag"], lim, "right")]))
         a = np.concatenate(l) if l else np.zeros(0, GAL_DT)
         if len(a) > maxi:
             a = a[np.argpartition(a["mag"], maxi)[:maxi]]
@@ -2231,6 +2832,28 @@ def _colonnes_galaxies(noms):
     if r["ra"] is None or r["de"] is None:
         raise ValueError("colonnes de position introuvables parmi : " + ", ".join(noms[:30]))
     return r
+
+
+def _colonnes_csv(x, sep, col):
+    """colonnes numériques d'un morceau de CSV (octets) -> {nom: valeurs} ; case vide ou illisible : nan."""
+    y = x
+    for _ in range(2):                                         # cases vides, pour le lecteur rapide de NumPy
+        y = y.replace(sep + sep, sep + b"nan" + sep)
+    y = y.replace(sep + b"\r\n", sep + b"nan\n").replace(sep + b"\n", sep + b"nan\n")
+    noms = list(col)
+    try:
+        a = np.loadtxt(io.StringIO(y.decode("latin-1")), delimiter=sep.decode(), usecols=[col[q] for q in noms], ndmin=2, comments=None)
+        return {q: a[:, k] for k, q in enumerate(noms)} if len(a) else None
+    except ValueError:                                         # une ligne sort de l'ordinaire : lecture lente, case par case
+        pass
+    lig = [l.split(sep) for l in x.splitlines() if l]
+
+    def f(l, i):
+        try:
+            return float(l[i])
+        except (ValueError, IndexError):
+            return np.nan
+    return {q: np.fromiter((f(l, i) for l in lig), float, len(lig)) for q, i in col.items()} if lig else None
 
 
 def importe_csv_galaxies(flux, prefixe, morceaux, taille=0, progres=None, stop=None):
@@ -2256,19 +2879,10 @@ def importe_csv_galaxies(flux, prefixe, morceaux, taille=0, progres=None, stop=N
             reste, x = x[j:], x[:j]
         else:
             reste = b""
-        lig = [l.split(sb) for l in x.splitlines() if l]
-        if lig:
-            v = {}
-            for q in noms:
-                i = col[q]
-                def f(l):
-                    try:
-                        return float(l[i])
-                    except (ValueError, IndexError):
-                        return np.nan
-                v[q] = np.fromiter((f(l) for l in lig), float, len(lig))
+        v = _colonnes_csv(x, sb, {q: col[q] for q in noms}) if x else None
+        if v:
             g = np.isfinite(v["ra"] + v["de"]) & (np.abs(v["de"]) <= 90)
-            nan = np.full(len(lig), np.nan)
+            nan = np.full(len(g), np.nan)
             mg = v.get("mag", nan)
             mg = np.where(np.isfinite(mg) & (mg > 0) & (mg < 40), mg, v.get("mag2", nan))
             r1 = v.get("r1", nan)
@@ -2299,6 +2913,7 @@ class EtoilesGaia:
         if self.racine is None:
             raise FileNotFoundError(f"catalogue GRAPPA3E introuvable dans {dossier}")
         self.annee = 2026.98
+        self.ordre = {}                                        # classement des tuiles en mémoire (effacé avec elles)
         de = np.repeat(np.arange(5, 175), 360)
         ra = np.tile(np.arange(360), 170)
         self.cles = [(int(a), int(d)) for a, d in zip(ra, de)] + ["S85-90", "N85-90"]
@@ -2348,7 +2963,6 @@ class EtoilesGaia:
         o = np.empty((len(d), 4), 'f4')
         o[:, :3] = radec_vec(ra[s], de[s])
         o[:, 3] = m[s]
-        self.ordre = getattr(self, "ordre", {})
         self.ordre[i] = s.astype(np.uint32)
         return o
 
@@ -2408,7 +3022,7 @@ def lire_mesures(texte):
     if "<optical>" in texte:
         for bloc in re.findall(r"<optical>(.*?)</optical>", texte, re.S):
             ades({k: v.strip() for k, v in re.findall(r"<(\w+)>([^<]*)</\1>", bloc)})
-        return res
+        texte = ""
     tete = None
     for l in texte.splitlines():
         if "|" in l and not l.startswith(("#", "!")):
@@ -2720,6 +3334,8 @@ def sexa(x, signe=False, dec=2, sep=("h", "m", "s")):
     t = round(x * 3600 * 10 ** dec)
     b = 10 ** dec
     h, r = divmod(t, 3600 * b)
+    if not signe:                                              # ascension droite : 23h59m59,99 arrondi donne 0h, pas 24h
+        h %= 24
     m, r = divmod(r, 60 * b)
     sec = f"{r / b:0{3 + dec if dec else 2}.{dec}f}"
     return f"{s}{h:02d}{sep[0]}{m:02d}{sep[1]}{sec}{sep[2]}"
@@ -2795,6 +3411,30 @@ def reponse_stellarium(chemin, cible):
     return 404, {}
 
 
+def adresse_locale(ip):
+    """vrai pour ce PC et pour le réseau de la maison ou de l'observatoire ; faux pour internet."""
+    try:
+        a = ipaddress.ip_address(ip.split("%")[0])
+    except ValueError:
+        return False
+    a = getattr(a, "ipv4_mapped", None) or a
+    return a.is_loopback or a.is_private or a.is_link_local
+
+
+def hote_admis(h):
+    """nom demandé par le client. Une page web peut faire pointer son propre nom de domaine vers ce PC pour lire la position
+    de l'observatoire : seuls passent une adresse, un nom sans point, un nom de réseau local ou celui de ce PC."""
+    h = (h or "").strip().lower()
+    h = h[1:].split("]")[0] if h.startswith("[") else h.split(":")[0]
+    h = h.rstrip(".")
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        return "." not in h or h.endswith((".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost")) \
+            or h.split(".")[0] == socket.gethostname().split(".")[0].lower()
+
+
 class ServeursNina:
     def __init__(self, cible, reseau=False, port_cdc=3292, port_stel=8090):
         self.cible, self.etat, self.srv = cible, {}, []
@@ -2805,14 +3445,19 @@ class ServeursNina:
 
             def handle(self):
                 try:
-                    for l in self.rfile:
+                    while True:
+                        l = self.rfile.readline(1025)
+                        if not l or len(l) > 1024:             # fin, ou ligne démesurée : on raccroche
+                            break
                         self.wfile.write(reponse_cdc(l.decode("latin-1"), cible).encode("latin-1", "replace"))
                 except OSError:
                     pass
 
         class Stel(http.server.BaseHTTPRequestHandler):
+            timeout = 20
+
             def do_GET(self):
-                code, o = reponse_stellarium(self.path, cible)
+                code, o = reponse_stellarium(self.path, cible) if hote_admis(self.headers.get("Host")) else (403, {})
                 b = json.dumps(o).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2826,14 +3471,35 @@ class ServeursNina:
         for nom, port, cls, h in (("Cartes du Ciel", port_cdc, socketserver.ThreadingTCPServer, Cdc),
                                   ("Stellarium", port_stel, http.server.ThreadingHTTPServer, Stel)):
             try:
-                cl = type("Srv", (cls,), {"allow_reuse_address": os.name != "nt", "daemon_threads": True})
-                s = cl((hote, port), h)
-                threading.Thread(target=s.serve_forever, daemon=True).start()
+                s = self._classe(cls)((hote, port), h)
+                threading.Thread(target=s.serve_forever, args=(.1,), daemon=True).start()
                 self.srv.append(s)
                 self.etat[nom] = port
             except OSError as e:
                 self.etat[nom] = None
                 self.erreur = str(e)
+
+    @staticmethod
+    def _classe(base):
+        """serveur qui n'écoute que le réseau local, avec un nombre limité de clients à la fois."""
+        places = threading.BoundedSemaphore(24)
+
+        class Srv(base):
+            allow_reuse_address = os.name != "nt"
+            daemon_threads = True
+
+            def verify_request(self, requete, client):
+                return adresse_locale(client[0]) and places.acquire(blocking=False)
+
+            def process_request_thread(self, requete, client):
+                try:
+                    super().process_request_thread(requete, client)
+                finally:
+                    places.release()
+
+            def handle_error(self, requete, client):           # un client qui coupe la ligne n'a rien d'anormal
+                pass
+        return Srv
 
     def ferme(self):
         for s in self.srv:
@@ -2962,6 +3628,7 @@ class Monture(threading.Thread):
 
     def ferme(self):
         self.fin = True
+        self.file.put((None, None, None))                      # réveille le fil tout de suite
 
     def run(self):
         com = None
@@ -2993,6 +3660,8 @@ class Monture(threading.Thread):
                 cmd, vec, quoi = self.file.get(timeout=1.0)
             except queue.Empty:
                 cmd = None
+            if self.fin:
+                break
             try:
                 rep = self.repere()
                 if cmd == "pointe":
@@ -3040,31 +3709,118 @@ URL_TLE = "https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle"
 URL_REGALADE = "https://blackpearl.blackgem.org/regalade_thin_{}_{}.csv"
 
 
-def http_lit(url, delai=40):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=delai) as r:
-        return r.read()
+class _RedirectionSure(urllib.request.HTTPRedirectHandler):
+    """refuse qu'un serveur renvoie d'une adresse https vers une adresse non chiffrée."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if req.full_url.lower().startswith("https:") and not newurl.lower().startswith("https:"):
+            raise urllib.error.HTTPError(newurl, code, "redirection non sécurisée refusée", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def telecharge(url, dest, progres=None, minimum=1000, delai=60):
-    """Télécharge dans un fichier provisoire, puis remplace d'un coup (jamais de fichier à moitié écrit)."""
-    tmp = dest + ".partiel"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=delai) as r:
-        taille = int(r.headers.get("Content-Length") or 0)
-        src = gzip.GzipFile(fileobj=r) if url.endswith(".gz") else r
-        lu = 0
-        with open(tmp, "wb") as f:
-            while True:
-                b = src.read(1 << 20)
-                if not b:
-                    break
-                f.write(b)
-                lu += len(b)
-                if progres:
-                    progres(lu, taille)
-    if os.path.getsize(tmp) < minimum:
-        os.remove(tmp)
-        raise IOError("réponse trop courte, fichier ignoré")
-    os.replace(tmp, dest)
+INTERNET = urllib.request.build_opener(_RedirectionSure)
+_liaisons = threading.local()                                  # liaisons HTTPS gardées ouvertes, propres à chaque fil
+
+
+class FluxComplet:
+    """flux d'un serveur qui refuse une fin prématurée : sinon une connexion coupée passerait pour un fichier complet."""
+
+    def __init__(self, r):
+        t = r.headers.get("Content-Length")
+        self.r, self.taille = r, int(t) if t and t.isdigit() and not r.headers.get("Content-Encoding") else 0
+        self.lu = 0
+
+    def _suit(self, b, n):
+        self.lu += len(b)
+        if not b and n != 0 and self.lu < self.taille:
+            raise IOError("connexion coupée avant la fin du téléchargement, recommence")
+        return b
+
+    def read(self, n=-1):
+        return self._suit(self.r.read() if n is None or n < 0 else self.r.read(n), n)
+
+    def readline(self):
+        return self._suit(self.r.readline(), -1)
+
+
+def _par_liaison(url, delai, maxi):
+    """lecture par une liaison HTTPS réutilisable (ouvrir une liaison avec la Californie prend une demi-seconde) ; None : passer par la voie normale."""
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" or urllib.request.getproxies():
+        return None
+    d = _liaisons.__dict__.setdefault("d", {})
+    for _ in range(2):
+        c = d.pop(u.netloc, None)
+        neuve = c is None
+        try:
+            if neuve:
+                c = http.client.HTTPSConnection(u.hostname, u.port, timeout=delai, context=ssl.create_default_context())
+            elif c.sock is not None:
+                c.sock.settimeout(delai)
+            c.request("GET", (u.path or "/") + ("?" + u.query if u.query else ""), headers=AGENT)
+            r = c.getresponse()
+            if r.status == 200:
+                b = r.read(maxi + 1)
+                t = r.headers.get("Content-Length")
+                if len(b) <= maxi and not (t and t.isdigit() and len(b) < int(t)):
+                    if r.isclosed() and not r.will_close:
+                        d[u.netloc] = c
+                    else:
+                        c.close()
+                    return b
+            c.close()
+            return None                                        # erreur, redirection, réponse coupée : la voie normale s'en charge
+        except (OSError, http.client.HTTPException):
+            if c is not None:
+                c.close()
+            if neuve:
+                return None                                    # sinon : liaison fermée entre-temps par le serveur, on en rouvre une
+    return None
+
+
+def http_lit(url, delai=40, maxi=1 << 26):
+    b = _par_liaison(url, delai, maxi)
+    if b is None:
+        with INTERNET.open(urllib.request.Request(url, headers=AGENT), timeout=delai) as r:
+            f = FluxComplet(r)
+            b = f.read(maxi + 1)
+            if len(b) < f.taille and len(b) <= maxi:
+                raise IOError("réponse coupée")
+    if len(b) > maxi:
+        raise IOError("réponse démesurée, ignorée")
+    return b
+
+
+def telecharge(url, dest, progres=None, minimum=1000, delai=60, verifie=None, maxi=1 << 32):
+    """Télécharge dans un fichier provisoire, puis remplace d'un coup (jamais de fichier à moitié écrit). verifie(fichier) dit
+    si le contenu est bien celui qu'on attend : une page d'erreur ne remplace pas un bon catalogue."""
+    tmp = f"{dest}.{threading.get_ident()}.partiel"
+    try:
+        with INTERNET.open(urllib.request.Request(url, headers=AGENT), timeout=delai) as r:
+            s = FluxComplet(r)
+            src = gzip.GzipFile(fileobj=s) if url.endswith(".gz") else s
+            lu = 0
+            with open(tmp, "wb") as f:
+                while True:
+                    b = src.read(1 << 20)
+                    if not b:
+                        break
+                    f.write(b)
+                    lu += len(b)
+                    if lu > maxi:
+                        raise IOError("fichier démesuré, ignoré")
+                    if progres:
+                        progres(lu, s.taille)
+        if os.path.getsize(tmp) < minimum:
+            raise IOError("réponse trop courte, fichier ignoré")
+        if verifie is not None and not verifie(tmp):
+            raise IOError("contenu inattendu, l'ancien fichier est gardé")
+        os.replace(tmp, dest)
+    except (gzip.BadGzipFile, zlib.error, EOFError):
+        raise IOError("contenu inattendu, l'ancien fichier est gardé") from None
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     return dest
 
 
@@ -3194,6 +3950,16 @@ class Cible:
         return (self.genre, self.nom)
 
 
+VIDE = np.zeros(0, int)
+
+
+def zone_couvre(z, besoin):
+    """la zone calculée z suffit-elle à ce que la carte affiche ? (centre, rayon, magnitude des astéroïdes, des NEO, satellites)"""
+    f, r, la, ln, lunes = besoin
+    return (la <= z[2] or la < -50) and (ln <= z[3] or ln < -50) and lunes <= z[4] \
+        and (z[1] >= math.pi or math.acos(max(-1.0, min(1.0, float(f @ z[0])))) + r <= z[1] + 1e-9)
+
+
 class Moteur(QObject):
     resultat = Signal(object)
     avance = Signal(str, float)
@@ -3213,11 +3979,23 @@ class Moteur(QObject):
         self.sat = Satellites()
         self.lunes = Lunes(reglages.dossier)                   # satellites des planètes
         self.voulu = None
+        self.zone = None                                       # partie du ciel affichée par la carte (Vue.zone)
+        self.dernier = None                                    # dernier instant calculé
+        self.verrou_v = threading.Lock()                       # protège les deux premiers, écrits par deux fils
         self.taches = collections.deque()
         self.ref = None                                        # (Tref, R, V) du catalogue entier
+        self.gros = None                                       # positions et éclats de tout le catalogue, à une demi-journée près
+        self.choix = None                                      # astéroïdes qui peuvent être à l'écran
+        self.sur = None                                        # dernier état du catalogue avec toutes les perturbations (T, R, V)
+        self.fond = None                                       # long calcul confié à un fil à part (sans CUDA)
+        self.echec = None                                      # catalogue pour lequel ce fil a échoué : plus d'autre essai
+        self.pool = ThreadPoolExecutor(1)
+        self.ref_gardee = False
+        self.sat_choix = None                                  # satellites qui peuvent être au-dessus de l'horizon
+        self._neo_bary = None                                  # (catalogue, r, v, époques) : départ barycentrique des NEO
         self.noeuds = {}                                       # groupes précis : cle -> dict
-        self.nuages = {}                                       # nom -> dict (NEOCP et candidats)
-        self.affines = {}                                      # nom MPCORB -> Orbite JPL
+        self.nuages = {}                                       # nom -> dict (NEOCP et candidats) ; remplacé, jamais modifié (met_nuages)
+        self.affines = {}                                      # nom MPCORB -> Orbite JPL ; même règle (met_affine)
         self.pistes = {}                                       # trajectoires denses des objets suivis
         self._passage = None                                   # dernier lever / méridien / coucher calculé
         self.verrou = threading.RLock()
@@ -3231,9 +4009,29 @@ class Moteur(QObject):
         self._reveil.connect(self._traite, Qt.QueuedConnection)
 
     # -- demandes venant de l'interface ------------------------------------------------------------
-    def demande(self, utc):
-        self.voulu = utc
+    def demande(self, utc, zone=None):
+        with self.verrou_v:
+            self.voulu = utc
+            if zone is not None:
+                self.zone = zone
         self._reveil.emit()
+
+    def _redemande(self, u):
+        """refait la carte à l'instant u, sauf si une autre date a été demandée entre-temps."""
+        with self.verrou_v:
+            if self.voulu is None:
+                self.voulu = u
+        self._reveil.emit()
+
+    def met_affine(self, nom, o, ast=False):
+        with self.verrou:
+            o.idx = self.mp.indice(nom) if ast else None       # rang dans le catalogue du moment
+            self.affines = {**self.affines, nom: o}
+
+    def met_nuages(self, ajoute=None, retire=()):
+        """candidats ajoutés ou retirés d'un seul coup : un calcul en cours garde l'ancienne liste jusqu'au bout."""
+        with self.verrou:
+            self.nuages = {**{n: x for n, x in self.nuages.items() if n not in retire}, **(ajoute or {})}
 
     def tache(self, f):
         self.taches.append(f)
@@ -3245,52 +4043,131 @@ class Moteur(QObject):
             self.avance.emit("Éphémérides JPL DE440…", 0.02)
             import naif_de440
             self.eph = Ephemerides(naif_de440.de440)
+            f = self.rg.fichier("mpcorb")                      # lu pendant que le calcul se met en route
+            lecture = self.pool.submit(self._lit_mpcorb, f, lambda p, t: self.avance.emit(t, 0.05 + 0.6 * p)) if f else None
             u = jours_utc(datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None))
             self.table = TablePlanetes(self.eph, -7400, u + 1500)      # de 1979 à dans 4 ans
             self.avance.emit("Mise en route du calcul CUDA…", 0.04)
             self.calc = Calcul(self.table, self.rg.get("forcer_cpu", False))
             self.calc.eph = self.eph
+            self.calc.arret = lambda: self.arret
             self.integ_ui = Integrateur(self.table)
             self.charge.emit("calcul")
             self._traite()
-            f = self.rg.fichier("mpcorb")
-            if f:
-                m = Mpcorb.lire(f, self.rg.dossier, lambda p, t: self.avance.emit(t, 0.05 + 0.6 * p))
-                with self.verrou:
-                    self.mp, self.ref = m, None
-                    self.noeuds.pop("neo", None)
-                self.charge.emit("mpcorb")
-            f = self.rg.fichier("cometes")
-            if f:
-                self.charge_cometes(f)
-            f = self.rg.fichier("tle")
-            if f:
-                self.charge_tle(f)
+            if lecture is not None:
+                try:
+                    m = lecture.result()
+                    with self.verrou:
+                        self.mp, self.ref, self.sur, self.gros, self.choix = m, None, None, None, None
+                        self.noeuds.pop("neo", None)
+                    self.charge.emit("mpcorb")
+                except Exception as e:                         # comètes et satellites se chargent quand même
+                    traceback.print_exc()
+                    self.erreur.emit(f"MPCORB illisible : {e}. Télécharge-le de nouveau (bouton Données).")
+            for q, charge in (("cometes", self.charge_cometes), ("tle", self.charge_tle)):
+                f = self.rg.fichier(q)
+                if f:
+                    try:
+                        charge(f)
+                    except Exception as e:                     # un catalogue abîmé n'empêche pas le reste
+                        traceback.print_exc()
+                        self.erreur.emit(f"{os.path.basename(f)} : {e}")
             self._traite()
             self.avance.emit("", 1.0)
         except Exception as e:
             traceback.print_exc()
             self.erreur.emit(f"Démarrage du moteur : {type(e).__name__} : {e}")
 
+    def _lit_mpcorb(self, f, progres):
+        """le catalogue et, s'il y en a un sur le disque, son état calculé lors d'une séance précédente."""
+        m = Mpcorb.lire(f, self.rg.dossier, progres)
+        b = os.path.join(self.rg.dossier, "mpcorb_ref")
+        try:
+            with open(b + ".json", encoding="utf-8") as g:
+                d = json.load(g)
+            if d["cle"] == m.cle and math.isfinite(d["T"]):
+                x, w, n = (np.load(f"{b}_{k}.npy") for k in "rvn")
+                if x.shape == w.shape == (m.N, 3) and n.shape == (2, len(m.neo), 3):
+                    m.depart = (float(d["T"]), x, w)
+                    m.depart_neo = (n[0], n[1], np.full(len(m.neo), float(d["Tn"])))
+        except (OSError, ValueError, KeyError, TypeError, EOFError):
+            pass
+        return m
+
+    def _garde_ref(self, mp):
+        """sans CUDA : enregistre l'état du catalogue d'aujourd'hui. Le prochain démarrage repartira de là, et non des époques d'origine."""
+        if self.calc.gpu or self.ref_gardee or self.affiner or self.ref is None or len(mp.neo) and not self._neo_couvre(self.ref[0]):
+            return
+        T, R, V = self.ref
+        u = jours_utc(datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None))
+        if abs(T - u) > 10 or mp.depart is not None and abs(T - mp.depart[0]) < 1:
+            return
+        self.ref_gardee = True
+        g, n = self.noeuds.get("neo"), np.zeros((2, 0, 3))
+        Tn = T
+        if g is not None:
+            k = int(np.argmin(np.abs(g["t"] - T)))
+            n, Tn = np.array([g["R"][k], g["V"][k]]), float(g["t"][k])
+        b = os.path.join(self.rg.dossier, "mpcorb_ref")
+
+        def ecrit():
+            try:
+                if os.path.exists(b + ".json"):
+                    os.remove(b + ".json")                     # valable seulement une fois complet
+                if enregistre(b + "_r.npy", R) and enregistre(b + "_v.npy", V) and enregistre(b + "_n.npy", n):
+                    with open(b + ".json", "w", encoding="utf-8") as h:
+                        json.dump({"cle": mp.cle, "T": T, "Tn": Tn}, h)
+            except OSError:
+                pass
+        threading.Thread(target=ecrit, daemon=True).start()
+
+    def _suit_choisi(self, genre, rang):
+        """après la mise à jour d'un catalogue, l'objet choisi change de rang : on le retrouve par son nom (ou on l'abandonne)."""
+        c = self.sel
+        if c is not None and c.genre == genre and c.idx is not None:
+            c.idx = rang(c)
+            if c.idx is None:
+                self.sel = None
+
     def charge_cometes(self, f):
         c = Cometes.lire(f)
+        if not c.N:
+            raise ValueError("aucune comète reconnue dans ce fichier, catalogue inchangé")
         with self.verrou:
             self.com = c
             self.noeuds.pop("com", None)
+            self._suit_choisi("com", lambda x: c.noms.index(x.nom) if x.nom in c.noms else None)
         self.charge.emit("cometes")
 
     def charge_tle(self, f):
         self.avance.emit("Lecture des satellites…", 0.7)
         s = Satellites.lire(f)
+        self.avance.emit("", 1.0)
+        if not s.N:
+            raise ValueError("aucun satellite reconnu dans ce fichier, catalogue inchangé")
         with self.verrou:
-            self.sat = s
+            a, self.sat = self.sat, s
+
+            def rang(x):                                       # par le numéro NORAD
+                k = np.flatnonzero(s.norad == a.norad[x.idx]) if a.N and s.N else ()
+                return int(k[0]) if len(k) else None
+            self._suit_choisi("sat", rang)
         self.charge.emit("tle")
 
     def charge_mpcorb(self, f):
-        m = Mpcorb.lire(f, self.rg.dossier, lambda p, t: self.avance.emit(t, p))
+        m = self._lit_mpcorb(f, lambda p, t: self.avance.emit(t, p))
+        self.avance.emit("", 1.0)
+        if not m.N:
+            raise ValueError("aucun astéroïde reconnu dans ce fichier, catalogue inchangé")
+        m.index                                                # préparé avant de prendre le verrou
         with self.verrou:
-            self.mp, self.ref, self.proches, self.affiner = m, None, None, False
+            self.mp, self.ref, self.sur, self.gros, self.choix, self.proches, self.affiner = m, None, None, None, None, None, False
+            self.ref_gardee = False
             self.noeuds.pop("neo", None)
+            for nom, o in self.affines.items():                # chaque orbite JPL retrouve son astéroïde
+                if o.idx is not None:
+                    o.idx = m.indice(nom)
+            self._suit_choisi("ast", lambda x: m.indice(x.nom))
         self.charge.emit("mpcorb")
         self.avance.emit("", 1.0)
 
@@ -3305,25 +4182,22 @@ class Moteur(QObject):
                 f()
             except Exception as e:
                 traceback.print_exc()
-                self.erreur.emit(f"{type(e).__name__} : {e}")
-        u, self.voulu = self.voulu, None
+                self.erreur.emit(str(e) if isinstance(e, ValueError) else f"{type(e).__name__} : {e}")
+        with self.verrou_v:
+            u, self.voulu = self.voulu, None
         if u is None or self.arret:
             return
         try:
             t = time.perf_counter()
+            self.dernier = u
             r = self.calcule(u)
             r["ms"] = (time.perf_counter() - t) * 1e3
             self.resultat.emit(r)
-            if self.affiner is True:
-                self.affiner = "maintenant"
-                if self.voulu is None:                         # ne pas effacer une autre date demandée entre-temps
-                    self.voulu = u
-                self._reveil.emit()
-            elif self.voulu is None and self._proches_a_refaire():
+            if self.voulu is None and self._proches_a_refaire():
                 self._fait_proches()
-                if self.voulu is None:
-                    self.voulu = u
-                self._reveil.emit()
+                self._redemande(u)
+        except InterruptedError:
+            pass
         except Exception as e:
             traceback.print_exc()
             self.erreur.emit(f"Calcul : {type(e).__name__} : {e}")
@@ -3343,135 +4217,323 @@ class Moteur(QObject):
         g = self.noeuds.get(cle)
         if g is not None and g["t"][0] <= T <= g["t"][-1]:
             return g
-        n = int(round(2 * fen / pas)) + 1
-        t = T - fen + pas * np.arange(n)
+        t = T - fen + pas * np.arange(int(round(2 * fen / pas)) + 1)
+        g = self.noeuds[cle] = self._noeuds(*self._depart(g, r, v, ep, T, t), t)
+        return g
+
+    @staticmethod
+    def _depart(g, r, v, ep, T, t):
+        """état de départ d'un groupe : son nœud le plus proche de T s'il est à moins de quarante jours, sinon celui qu'on donne."""
         if g is not None and min(abs(t[0] - g["t"][-1]), abs(g["t"][0] - t[-1]), abs(T - g["t"][0]), abs(T - g["t"][-1])) < 40:
-            k = int(np.argmin(np.abs(g["t"] - T)))             # repart du nœud le plus proche
-            r, v, ep = g["R"][k], g["V"][k], np.full(len(r), g["t"][k])
+            k = int(np.argmin(np.abs(g["t"] - T)))
+            return g["R"][k], g["V"][k], np.full(len(r), g["t"][k])
+        return r, v, ep
+
+    def _noeuds(self, r, v, ep, t):
         gros = len(r) > 5000 and not self.calc.gpu
         R, V = self.calc.precis(r, v, ep, t, progres=(lambda p: self.avance.emit("Orbites des NEO…", p)) if gros else None)
         if gros:
             self.avance.emit("", 1.0)
         P, W = self.eph.pv(t)
-        g = {"t": t, "R": R, "V": V, "Rh": R - P[:, SOL][:, None], "Vh": V - W[:, SOL][:, None]}
-        self.noeuds[cle] = g
-        return g
+        return {"t": t, "R": R, "V": V, "Rh": R - P[:, SOL][:, None], "Vh": V - W[:, SOL][:, None], "series": {}}
+
+    def _serie(self, g, T, H, G):
+        """développement des positions du groupe autour du nœud le plus proche de T -> (série, écart de temps)."""
+        k = int(np.argmin(np.abs(g["t"] - T)))
+        s = g["series"].get(k)
+        if s is None:
+            s = g["series"][k] = Serie(g["Rh"][k], g["Vh"][k], H, G)
+        return s, T - g["t"][k]
 
     def _pos_groupe(self, g, H, G, rep):
-        k = int(np.argmin(np.abs(g["t"] - rep.tdb)))
-        return self.calc.positions(g["Rh"][k], g["Vh"][k], H, G, rep.tdb - g["t"][k], rep.obs - rep.P[SOL], rep.V[SOL])
+        s, dt = self._serie(g, rep.tdb, H, G)
+        return s.apparentes(dt, rep.obs - rep.P[SOL], rep.V[SOL])
 
     def _bary(self, r, v, ep):
         u, inv = np.unique(np.asarray(ep, float), return_inverse=True)
         P, V = self.eph.pv(u)
         return r + P[inv, SOL], v + V[inv, SOL]
 
-    def calcule(self, utc):
+    def _en_fond(self, mp, T, f):
+        """confie un long calcul à un fil à part ; la carte se refait d'elle-même quand il est fini."""
+        x = self.pool.submit(f)
+        self.fond = (mp, T, x)
+        x.add_done_callback(lambda _: self.tache(lambda: self.dernier is None or self._redemande(self.dernier)))
+
+    def _recolte(self, mp, attend):
+        """prend le résultat du calcul en arrière-plan, s'il est prêt ou s'il faut l'attendre."""
+        f = self.fond
+        if f is None or not (attend or f[2].done()):
+            return
+        self.fond = None
+        try:
+            R, V, g = f[2].result()
+            if f[0] is mp and g is not None:
+                self.noeuds["neo"] = g
+            elif f[0] is mp:
+                self.ref = self.sur = (f[1], R, V)
+                self.affiner, self.gros, self.choix = False, None, None
+        except InterruptedError:                               # fermeture du programme
+            pass
+        except Exception:
+            traceback.print_exc()
+            self.echec = f[0]
+        self.avance.emit("", 1.0)
+
+    def _depart_ref(self, mp, T):
+        """état précis de tout le catalogue le plus proche de T -> r, v, époques, écart en jours. À défaut : les époques d'origine."""
+        l = [x for x in (self.sur, None if self.calc.gpu else mp.depart) if x is not None and abs(T - x[0]) <= 400]
+        if not l:
+            return mp.r, mp.v, mp.ep, 1e9
+        t, r, v = min(l, key=lambda x: abs(T - x[0]))
+        return r, v, np.full(mp.N, t), abs(T - t)
+
+    def _reference(self, mp, T, precis=False):
+        """état héliocentrique de tout le catalogue à moins de quatre jours de T. Sans carte NVIDIA, un saut de date donne
+        tout de suite des positions approchées (deux corps) ; les perturbations, puis les orbites fines des NEO, arrivent d'un fil
+        à part sans jamais bloquer la carte."""
+        self._recolte(mp, precis)
+        lent, a = not self.calc.gpu, self.ref
+        pr = (lambda p: self.avance.emit("Perturbations planétaires (tous les astéroïdes)…", p)) if lent or a is None else None
+        if a is None or abs(T - a[0]) > 4.0 or precis and self.affiner:
+            r, v, t0, loin = self._depart_ref(mp, T)
+            vite = lent and loin > 5 and not precis and self.echec is not mp       # jusqu'à cinq jours, une méthode légère suffit
+            R, V = self.calc.avance(r, v, t0, T, pr, deux_corps=vite)
+            if vite or self.affiner or a is None or loin > 40:
+                self.gros = self.choix = None
+            self.ref, self.affiner = (T, R, V), vite
+            if not vite:
+                self.sur = self.ref
+            if pr:
+                self.avance.emit("", 1.0)
+        if lent and not precis and self.fond is None and self.echec is not mp:
+            if self.affiner:
+                r, v, t0, _ = self._depart_ref(mp, T)
+                self._en_fond(mp, T, lambda: (*self.calc.avance(r, v, t0, T, pr), None))
+            elif len(mp.neo) and not self._neo_couvre(T):
+                t = T - self.FEN + .5 * np.arange(17)
+                d = self._depart(self.noeuds.get("neo"), *self._etat_neo(mp), T, t)
+                self._en_fond(mp, T, lambda: (None, None, self._noeuds(*d, t)))
+        self._garde_ref(mp)
+
+    def _neo_couvre(self, T):
+        g = self.noeuds.get("neo")
+        return g is not None and g["t"][0] <= T <= g["t"][-1]
+
+    def _etat_neo(self, mp):
+        """r, v barycentriques et époques d'où partent les orbites fines des NEO."""
+        if self._neo_bary is None or self._neo_bary[0] is not mp:
+            i = mp.neo
+            d = None if self.calc.gpu else mp.depart_neo
+            self._neo_bary = (mp, *(d or (*self._bary(mp.r[i], mp.v[i], mp.ep[i]), mp.ep[i])))
+        return self._neo_bary[1:]
+
+    def _neo(self, mp, T):
+        """nœuds précis des NEO autour de T."""
+        return self._groupe("neo", *self._etat_neo(mp), T, 0.5)
+
+    def _tout(self, mp, rep):
+        """positions et éclats de tout le catalogue à l'instant rep : tableau (N, 4), avant les orbites les plus précises."""
+        if self.calc.gpu and not hasattr(mp, "gH"):
+            mp.gH, mp.gG = self.calc.cp.asarray(mp.H), self.calc.cp.asarray(mp.G)
+        H, G = (mp.gH, mp.gG) if self.calc.gpu else (mp.H, mp.G)
+        a = self.calc.positions(self.ref[1], self.ref[2], H, G, rep.tdb - self.ref[0], rep.obs - rep.P[SOL], rep.V[SOL])
+        if not math.isfinite(float(a[:, 3].sum())):            # orbite dégénérée : jamais affichée
+            a[~np.isfinite(a).all(1)] = (0, 0, 0, 99)
+        return a
+
+    MARGE = 1.35                                               # la zone calculée dépasse un peu l'écran : on peut bouger sans attendre
+
+    def _visibles(self, mp, rep, zone):
+        """seulement les astéroïdes qui peuvent être à l'écran : (positions, rangs dans le catalogue, classes, zone couverte).
+        Ils sont choisis d'après les positions de tout le catalogue, refaites chaque demi-journée de la carte."""
+        T, obs_h, vs = rep.tdb, rep.obs - rep.P[SOL], rep.V[SOL]
+        f, ray, la, ln, lunes = zone
+        q = self.gros
+        if q is None or abs(T - q["T"]) > .5:
+            a = self._tout(mp, rep)
+            q = self.gros = {"T": T, "x": a[:, 0].copy(), "y": a[:, 1].copy(), "z": a[:, 2].copy(), "m": a[:, 3].copy()}
+            self.choix = None
+        c = self.choix
+        approche = self.affiner or not self.calc.gpu and not self._neo_couvre(T)       # NEO pris dans l'état général, en attendant leurs orbites fines
+        if c is None or c["ref"] is not self.ref or c["approche"] != approche or not zone_couvre(c["zone"], zone):
+            z = (f, min(math.pi, ray * self.MARGE + 1.5 * DEG), la + .5 if la > -50 else la, ln, lunes)
+            # marges : 4,5 degrés et 0,5 magnitude en une demi-journée, plus qu'il n'en faut au-delà de 0,28 au de la Terre
+            k = np.flatnonzero(q["m"] <= z[2] + .5) if la > -50 else np.zeros(0, int)
+            if len(k) and z[1] + 4.5 * DEG < math.pi:
+                u = f.astype('f4')
+                k = k[q["x"][k] * u[0] + q["y"][k] * u[1] + q["z"][k] * u[2] > math.cos(z[1] + 4.5 * DEG) - 1e-6]
+            if approche and ln > -50:
+                k = np.union1d(k[mp.pas_neo[k]], mp.neo[q["m"][mp.neo] <= ln + 1])
+            else:
+                k = k[mp.pas_neo[k]]
+            R, V = self.ref[1:]
+            if self.calc.gpu:
+                g = self.calc.cp.asarray(k)
+                R, V = self.calc.cp.asnumpy(R[g]), self.calc.cp.asnumpy(V[g])
+            else:
+                R, V = R[k], V[k]
+            c = self.choix = {"ref": self.ref, "approche": approche, "zone": z, "i": k, "serie": Serie(R, V, mp.H[k], mp.G[k]), "fin": None, "ordre": None}
+        z = c["zone"]
+        # second tri, valable une heure : sur un champ serré, presque tous les candidats sont hors de l'écran
+        n = c["fin"]
+        if n is not None and abs(T - n[0]) <= .04:
+            a, i = n[2].apparentes(T - self.ref[0], obs_h, vs), n[1]
+        else:
+            s, i = c["serie"], c["i"]
+            a = s.apparentes(T - self.ref[0], obs_h, vs)
+            if len(i) > 500:
+                g = np.flatnonzero((a[:, 3] <= z[2] + .1) & (a[:, :3] @ f.astype('f4') > math.cos(min(math.pi, z[1] + .8 * DEG)) - 1e-6)
+                                   | (mp.cl[i] == CL_NEO))
+                c["fin"] = (T, i[g], Serie(s.r[g], s.v[g], s.H[g], s.G[g]))
+                a, i = a[g], c["fin"][1]
+        if approche or ln < -50 or not len(mp.neo):
+            j, b = VIDE, np.zeros((0, 4), 'f4')
+        else:                                                  # NEO : autour du nœud précis le plus proche
+            g = self._neo(mp, T)
+            k = int(np.argmin(np.abs(g["t"] - T)))
+            x = g["series"].get(k)
+            if x is None or x[0] < ln:
+                h = mp.neo
+                s = Serie(g["Rh"][k], g["Vh"][k], mp.H[h], mp.G[h])
+                p, l = s.apparentes(T - g["t"][k], obs_h, vs, True)
+                o = np.flatnonzero((p[:, 3] <= ln + 1) | (l < .1))      # l'éclat d'un objet tout proche change très vite
+                x = g["series"][k] = (ln, h[o], Serie(s.r[o], s.v[o], s.H[o], s.G[o]))
+            j = x[1]
+            b = x[2].apparentes(T - g["t"][k], obs_h, vs)
+        e = c["ordre"]
+        if e is None or e[0] is not i or e[1] is not j:        # mêmes listes que l'image d'avant : même rangement
+            t = np.concatenate([i, j])
+            o = np.argsort(t, kind="stable")
+            e = c["ordre"] = (i, j, o, t[o], mp.cl[t[o]].astype('f4'))
+        _, _, o, t, cl = e
+        a = np.concatenate([a, b])[o]
+        a[~np.isfinite(a).all(1)] = (0, 0, 0, 99)
+        return a, t, cl, z
+
+    def calcule(self, utc, tout=False):
+        """le ciel à l'instant utc. tout=True : tous les astéroïdes du catalogue, au lieu de ceux de la zone affichée."""
         rep = Repere(self.eph, self.rg.site, utc, self.rg.get("dut1", 0.0))
         T = rep.tdb
         self._table_pour(T)
         with self.verrou:
-            mp, com, sat = self.mp, self.com, self.sat
+            mp, com, sat, affines, nuages = self.mp, self.com, self.sat, self.affines, self.nuages
         self.rep = rep
         obs_h, vs = rep.obs - rep.P[SOL], rep.V[SOL]
         s = {"utc": utc, "rep": rep}
-        # tout le catalogue
+        zone = self.zone or (np.array([1.0, 0, 0]), math.pi, 99.0, 99.0, True)
+        # astéroïdes
         if mp.N:
-            if self.ref is None or abs(T - self.ref[0]) > 4.0 or self.affiner == "maintenant":
-                lent = not self.calc.gpu
-                pr = (lambda p: self.avance.emit("Perturbations planétaires (tous les astéroïdes)…", p)) if lent or self.ref is None else None
-                if lent and not self.affiner and (self.ref is None or abs(T - self.ref[0]) > 40):
-                    # sans CUDA : première image rapide (deux corps), les perturbations suivent
-                    R, V = self.calc.avance(mp.r, mp.v, mp.ep, T, pr, deux_corps=True)
-                    self.affiner = True
-                elif self.ref is None or self.affiner or abs(T - self.ref[0]) > 400:
-                    R, V = self.calc.avance(mp.r, mp.v, mp.ep, T, pr)
-                    self.affiner = False
-                else:
-                    R, V = self.calc.avance(self.ref[1], self.ref[2], np.full(mp.N, self.ref[0]), T, pr)
-                self.ref = (T, R, V)
-                if self.calc.gpu and not hasattr(mp, "gH"):
-                    mp.gH, mp.gG = self.calc.cp.asarray(mp.H), self.calc.cp.asarray(mp.G)
-                if pr:
-                    self.avance.emit("", 1.0)
-            H, G = (mp.gH, mp.gG) if self.calc.gpu else (mp.H, mp.G)
-            ast = self.calc.positions(self.ref[1], self.ref[2], H, G, T - self.ref[0], obs_h, vs)
-            ast[~np.isfinite(ast).all(1)] = (0, 0, 0, 99)
-            if not self.affiner:
-                if "neo" not in self.noeuds:
-                    self._neo_bary = self._bary(mp.r[mp.neo], mp.v[mp.neo], mp.ep[mp.neo])
-                g = self._groupe("neo", *self._neo_bary, mp.ep[mp.neo], T, 0.5)
-                ast[mp.neo] = self._pos_groupe(g, mp.H[mp.neo], mp.G[mp.neo], rep)
+            self._reference(mp, T, tout)
+            if tout:
+                ast, rang = self._tout(mp, rep), None
+                if len(mp.neo):
+                    g = self._neo(mp, T)
+                    k = int(np.argmin(np.abs(g["t"] - T)))
+                    ast[mp.neo] = Serie(g["Rh"][k], g["Vh"][k], mp.H[mp.neo], mp.G[mp.neo]).apparentes(T - g["t"][k], obs_h, vs)
+            else:
+                ast, rang, s["ast_cl"], zone = self._visibles(mp, rep, zone)
+
+            def lignes(i):
+                """lignes du tableau pour des rangs du catalogue -> (lesquels y sont, où)."""
+                i = np.atleast_1d(i)
+                if rang is None:
+                    return np.ones(len(i), bool), i
+                k = np.minimum(np.searchsorted(rang, i), max(len(rang) - 1, 0))
+                return (rang[k] == i if len(rang) else np.zeros(len(i), bool)), k
             if self.proches and self.proches["a"] <= T <= self.proches["b"]:
                 p = self.proches
-                d = rep.astrometrique(p["d"].pv)
-                n = np.sqrt((d ** 2).sum(1))
-                rs = np.sqrt(((d + obs_h) ** 2).sum(1))
-                ast[p["i"], :3] = d / n[:, None]
-                ast[p["i"], 3] = magnitude_hg(p["H"], p["G"], rs, n, math.sqrt(obs_h @ obs_h))
-            for nom, o in self.affines.items():
+                y, k = lignes(p["i"])
+                if y.any():
+                    d = rep.astrometrique(p["d"].pv)
+                    n = np.sqrt((d ** 2).sum(1))
+                    rs = np.sqrt(((d + obs_h) ** 2).sum(1))
+                    k = k[y]
+                    ast[k, :3] = (d / n[:, None])[y]
+                    ast[k, 3] = magnitude_hg(p["H"], p["G"], rs, n, math.sqrt(obs_h @ obs_h))[y]
+            for nom, o in affines.items():
                 if o.idx is not None:
-                    d = self._astro(o, rep)
-                    n = np.linalg.norm(d)
-                    ast[o.idx, :3] = d / n
-            s["ast"] = ast
+                    y, k = lignes(o.idx)
+                    if y[0] and (tout or ast[k[0], 3] <= max(zone[2:4]) + .5 and float(ast[k[0], :3] @ zone[0]) > math.cos(min(math.pi, zone[1] + .1))):
+                        d = self._astro(o, rep)
+                        ast[k[0], :3] = d / norme(d)
+            s["ast"], s["ast_i"], s["mp"] = ast, rang, mp
+        elif not tout:
+            zone = (zone[0], min(math.pi, zone[1] * self.MARGE + 1.5 * DEG), *zone[2:])
+        s["zone"] = zone
         # comètes
         if com.N:
             if "com" not in self.noeuds:
                 self._com_bary = self._bary(com.r, com.v, com.ep)
             g = self._groupe("com", *self._com_bary, com.ep, T, 0.5)
-            k = int(np.argmin(np.abs(g["t"] - T)))
-            r, v = kepler(g["Rh"][k], g["Vh"][k], T - g["t"][k])
-            d = r - obs_h
-            for _ in range(2):
-                lt = np.sqrt((d ** 2).sum(1)) / C_AUJ
-                d = r - (v + vs) * lt[:, None] - obs_h
-            n = np.sqrt((d ** 2).sum(1))
+            x, dt = self._serie(g, T, com.H, 0.0)
+            d, n, rh = x.geometrie(dt, obs_h, vs)
             o = np.empty((com.N, 4), 'f4')
-            o[:, :3] = d / n[:, None]
-            o[:, 3] = com.H + 5 * np.log10(n) + 2.5 * com.K * np.log10(np.sqrt((r ** 2).sum(1)))
-            s["com"] = o
+            o[:, :3] = (d / n).T
+            o[:, 3] = com.H + 5 * np.log10(n) + 2.5 * com.K * np.log10(rh)
+            s["com"], s["noms_com"] = o, com.noms
         # NEOCP et candidats
-        if self.nuages:
-            noms = list(self.nuages)
-            sig = tuple((n, id(self.nuages[n])) for n in noms)
-            if getattr(self, "_sig", None) != sig:
+        if nuages:
+            noms = list(nuages)
+            sig = [noms] + [nuages[n]["r"] for n in noms]
+            if len(getattr(self, "_sig", ())) != len(sig) or self._sig[0] != noms or any(a is not b for a, b in zip(self._sig[1:], sig[1:])):
                 self._sig = sig
                 self.noeuds.pop("nuages", None)
-                self._nu = {k: np.concatenate([self.nuages[n][k] for n in noms]) for k in ("r", "v", "ep", "H")}
-                self._nu["H"] = self._nu["H"].astype('f4')
-                self._nu["qui"] = np.concatenate([np.full(len(self.nuages[n]["r"]), i) for i, n in enumerate(noms)])
-                self._nu["noms"] = noms
+                q = {k: np.concatenate([nuages[n][k] for n in noms]) for k in ("r", "v", "ep", "H")}
+                q["H"] = q["H"].astype('f4')
+                nb = [len(nuages[n]["r"]) for n in noms]
+                q["qui"], q["deb"], q["noms"], q["etendue"] = np.repeat(np.arange(len(noms)), nb), np.cumsum([0] + nb), noms, {}
+                self._nu = q
             q = self._nu
             g = self._groupe("nuages", q["r"], q["v"], q["ep"], T, 0.125, 1.5)
             p = self._pos_groupe(g, q["H"], np.full(len(q["H"]), 0.15, 'f4'), rep)
             p[~np.isfinite(p).all(1)] = (0, 0, 0, 99)
             nom, vis = [], {}
             zen = self._zeniths(utc)
+            regl = tuple(self.rg.get(k) for k in ("focale", "cap_l", "cap_h", "rot", "f_mag", "f_mag_v")) + self._zen[0]
             for i, n in enumerate(noms):
-                c = p[q["qui"] == i]
-                m = np.median(c[:, :3], 0)
-                m /= np.linalg.norm(m) + 1e-12
-                j = int(np.argmin(ecart_sec(c[:, :3].astype(float), m / np.linalg.norm(m)))) if self.nuages[n].get("nominal") is None else 0
-                ec = ecart_sec(c[:, :3].astype(float), c[j, :3].astype(float)) / 60
-                nom.append((n, c[j].copy(), float(np.percentile(ec, 90)), self.nuages[n]["type"]))
-                vis[n] = (self.part_champ(c, c[j, :3].astype(float)),
-                          math.degrees(math.asin(max(-1.0, min(1.0, float((zen @ c[j, :3]).max()))))))
+                c = p[q["deb"][i]:q["deb"][i + 1]]
+                e = q["etendue"].get(n)                        # étendue du nuage : revue tous les quarts d'heure de la carte
+                if e is None or abs(T - e[0]) > 1 / 96 or e[1] != regl:
+                    x = c[:, :3].astype(float)
+                    m = np.median(x, 0)
+                    j = int(np.argmin(ecart_sec(x, m / (norme(m) + 1e-12)))) if nuages[n].get("nominal") is None else 0
+                    e = q["etendue"][n] = (T, regl, j, float(np.percentile(ecart_sec(x, x[j]) / 60, 90)),
+                                           (self.part_champ(c, x[j]), math.degrees(math.asin(max(-1.0, min(1.0, float((zen @ x[j]).max())))))))
+                nom.append((n, c[e[2]].copy(), e[3], nuages[n]["type"]))
+                vis[n] = e[4]
             s["nuages_vis"] = vis
             s["nuages"], s["nuages_nom"], s["nuages_qui"] = p, nom, q["qui"]
         # satellites
         if sat.N and self.rg.get("c_sat", True):
-            d, ecl, ok = sat.positions(rep)
+            c, q = self.sat_choix, None                        # ceux qui sont loin sous l'horizon ne sont revus que de temps en temps
+            if c is None or c["sat"] is not sat or c["site"] is not self.rg.site or abs(utc - c["utc"]) * 86400 > c["duree"]:
+                x = 60.0 if c is None else min(max(60.0, abs(utc - c["vu"]) * 86400 * 4), 300.0)         # au moins quatre images, en animation rapide
+                i, q = sat.proches(rep, x)
+                c = self.sat_choix = {"sat": sat, "site": self.rg.site, "utc": utc, "duree": x, "i": i, "arr": None}
+            c["vu"] = utc
+            if q is None:
+                if c["arr"] is None and len(c["i"]):
+                    c["arr"] = SatrecArray([sat.sats[k] for k in c["i"]])
+                q = sat.positions(rep, arr=c["arr"]) if len(c["i"]) else (np.zeros((0, 3)), np.zeros(0, bool), np.zeros(0, bool))
+            d, ecl, ok = q
             n = np.sqrt((d ** 2).sum(1))
-            o = np.empty((sat.N, 4), 'f4')
+            o = np.empty((len(d), 4), 'f4')
             o[:, :3] = d / n[:, None]
             haut = (d @ rep.enz[2]) / n > 0
             o[:, 3] = np.where(ok & haut, np.where(ecl, 0.0, 1.0), 9.0)      # 0 éclairé, 1 dans l'ombre, 9 caché
-            s["sat"], s["sat_km"] = o, n
+            s["sat"], s["sat_km"], s["sat_i"], s["noms_sat"] = o, n, c["i"], sat.noms
         s["pla"] = self._planetes(rep)
-        s["lunes"] = self._lunes(rep, s["pla"])
-        if self.sel is not None:
-            s["info"] = self.info(self.sel, rep)
+        s["lunes"] = self._lunes(rep, s["pla"], None if tout else zone)
+        c = self.sel
+        if c is not None:
+            try:
+                s["info"] = self.info(c, rep)
+            except InterruptedError:
+                raise
+            except Exception:                                  # l'objet choisi ne doit jamais empêcher la carte d'avancer
+                traceback.print_exc()
+                s["info"] = None
         return s
 
     def part_champ(self, c, u):
@@ -3501,47 +4563,28 @@ class Moteur(QObject):
         k = (math.floor(utc + self.rg.site.lon / 360.0), self.rg.site.code, self.rg.site.lat)
         if getattr(self, "_zen", (None,))[0] != k:
             a, b, _ = self.nuit(utc)
-            self._zen = (k, np.array([Repere(self.eph, self.rg.site, x).enz[2] for x in np.linspace(a, b, 40)]))
+            self._zen = (k, np.array([x.enz[2] for x in reperes(self.eph, self.rg.site, np.linspace(a, b, 40))]))
         return self._zen[1]
 
     def _planetes(self, rep):
         return [self._planete(i, rep) for i in (SOL, LUN, MER, VEN, MAR, JUP, SAT, URA, NEP, PLU)]
 
     def _planete(self, i, rep):
-        """le Soleil, la Lune ou une planète, vu de l'observateur à l'instant rep."""
-        t = rep.tdb
-        P, V = rep.P, rep.V
-        d = P[i] - rep.obs
-        for _ in range(3):
-            lt = float(np.linalg.norm(d)) / C_AUJ
-            P, V = self.eph.pv(t - lt)
-            d = P[i] - rep.obs
-        bary, vbary = P[i], V[i]                           # DE440 donne le barycentre du système
-        centre = bary
-        if i in CENTRE_DE:                                 # le centre de la planète elle-même, si le JPL l'a donné
-            off = self.lunes.rel(CENTRE_DE[i], t - lt)
-            if off is not None:
-                centre = bary + off
-        d = centre - rep.obs
-        dl = float(np.linalg.norm(d))
-        h = centre - rep.P[SOL]
-        rs = float(np.linalg.norm(h))
-        Rs = float(np.linalg.norm(rep.obs - rep.P[SOL]))
-        ph = 0.0 if i == SOL else math.degrees(math.acos(max(-1, min(1, (rs * rs + dl * dl - Rs * Rs) / (2 * rs * dl)))))
-        a = 5 * math.log10(max(rs * dl, 1e-9)) if i != SOL else 0
-        mag = {SOL: -26.7, LUN: 0.23 + a + 0.026 * ph + 4e-9 * ph ** 4, MER: -0.60 + a + 0.0498 * ph - 0.000488 * ph ** 2 + 3.02e-6 * ph ** 3,
-               VEN: -4.38 + a + 0.0104 * ph, MAR: -1.6 + a + 0.0227 * ph, JUP: -9.4 + a + 0.005 * ph, SAT: -8.95 + a + 0.03 * ph,
-               URA: -7.1 + a, NEP: -6.9 + a, PLU: -1.0 + a}[i]
-        sol = -rep.obs + rep.P[SOL]
-        return {"bary": bary, "vbary": vbary, "i": i, "nom": NOMS_CORPS[i], "vec": d / dl, "delta": dl, "r": rs, "mag": mag, "phase": ph,
-                    "diam": 2 * math.degrees(math.asin(min(1, RAYONS_KM[i] / AU_KM / dl))) * 3600, "sol": sol / np.linalg.norm(sol),
-                    "lum": -h / rs if i != SOL else -d / dl, "t": t - dl / C_AUJ}
+        return planete_vue(self.lunes, i, rep)
 
-    def _lunes(self, rep, planetes):
-        """les satellites dont la position est connue à cet instant ; note aussi leurs ombres sur chaque planète."""
+    def _lunes(self, rep, planetes, zone=None):
+        """les satellites dont la position est connue à cet instant ; note aussi leurs ombres sur chaque planète. Avec zone :
+        seulement ceux des planètes proches de l'écran, et rien sur un grand champ, où ils se confondent avec elles."""
         par = {p["i"]: p for p in planetes}
+        c = self.sel
+        if zone is not None:
+            choisie = None if c is None else LUNES[c.idx][2] if c.genre == "satn" else NOMS_CORPS.index(c.nom) if c.genre == "pla" else None
+            cz = math.cos(min(math.pi, zone[1] + 2 * DEG))
+            utiles = {i for i, p in par.items() if i == choisie or zone[4] and float(p["vec"] @ zone[0]) > cz}
         res = []
         for code, v in LUNES.items():
+            if zone is not None and v[2] not in utiles:
+                continue
             m = lune_geometrie(self.lunes, code, par[v[2]], rep)
             if m is None:
                 continue
@@ -3610,7 +4653,7 @@ class Moteur(QObject):
             return o
         if c.genre in ("neocp", "cand"):
             n = self.nuages.get(c.nom)
-            if n is None:
+            if n is None or not len(n["r"]):
                 return None
             if n.get("nominal") is not None:
                 return n["nominal"]
@@ -3621,13 +4664,13 @@ class Moteur(QObject):
                 m = np.median(u, 0)
                 j = int(np.argmax(u @ m))
             o = Orbite(c.nom, n["ep"][j], n["r"][j], n["v"][j], n["H"][j], source=n["source"])
-            n["nominal"] = o
-            # l'orbite nominale passe en tête du nuage
-            for k in ("r", "v", "ep", "H"):
-                x = n[k].copy()
-                x[[0, j]] = x[[j, 0]]
-                n[k] = x
-            self._sig = None
+            q = dict(n, nominal=o)
+            for k in ("r", "v", "ep", "H"):                    # l'orbite nominale passe en tête du nuage
+                q[k] = n[k].copy()
+                q[k][[0, j]] = n[k][[j, 0]]
+            with self.verrou:                                  # sauf si le candidat a été relu ou retiré entre-temps
+                if self.nuages.get(c.nom) is n:
+                    self.nuages = {**self.nuages, c.nom: q}
             return o
         return None
 
@@ -3644,15 +4687,24 @@ class Moteur(QObject):
         p = self.pistes.get(id(o))
         T = rep.tdb
         if p is None or p[0] is not o or not p[1].couvre(T):
-            nd = []
-            a, b = T - 1.0, T + 1.0
-            r, v = self.integ_ui.propage(o.r, o.v, o.ep, [a], tol=1e-13, ng=o.ng)
-            nd = self.integ_ui.propage(r[0], v[0], a, [b], tol=1e-13, ng=o.ng, noeuds=True, hmax=0.25)
+            a = T - 1.0
+            r, v = self._etat(o, a)
+            nd = self.integ_ui.propage(r, v, a, [T + 1.0], tol=1e-13, ng=o.ng, noeuds=True, hmax=0.25)
             if len(self.pistes) > 60:
                 self.pistes.clear()
             p = (o, TrajectoireDense(nd))
             self.pistes[id(o)] = p
         return rep.astrometrique(p[1].pv)[0]
+
+    def _etat(self, o, t, tol=1e-13, stop=None):
+        """état barycentrique de l'orbite o à l'instant t, intégré depuis le plus proche des états déjà calculés : l'époque
+        d'une orbite du JPL peut être vieille de vingt ans."""
+        l = getattr(o, "etats", None) or [(o.ep, o.r, o.v)]
+        t0, r, v = min(l, key=lambda x: abs(x[0] - t))
+        if abs(t - t0) > 1e-9:
+            r, v = (x[0] for x in self.integ_ui.propage(r, v, t0, [t], tol=tol, ng=o.ng, stop=stop))
+            o.etats = l[:1] + (l[1:] + [(t, r, v)])[-12:]      # l'époque d'origine reste toujours là
+        return r, v
 
     def vecteur(self, c, rep):
         """vecteur topocentrique (au) d'une cible quelconque à l'instant rep."""
@@ -3662,10 +4714,9 @@ class Moteur(QObject):
         if c.genre == "satn":
             m = self.lune(c.idx, rep)
             return None if m is None else m["vec"] * m["delta"]
-        if c.genre == "pla":
-            for p in self._planetes(rep):
-                if p["nom"] == c.nom:
-                    return p["vec"] * p["delta"]
+        if c.genre == "pla" and c.nom in NOMS_CORPS:
+            p = self._planete(NOMS_CORPS.index(c.nom), rep)
+            return p["vec"] * p["delta"]
         o = self.orbite_de(c)
         if o is not None:
             return self._astro(o, rep)
@@ -3768,7 +4819,7 @@ class Moteur(QObject):
 
             def topo(t):
                 j = np.floor(t)
-                e, r, _ = arr.sgp4(J2000 + j, t - j)
+                e, r, _ = arr.sgp4(J2000 + j, t - j)           # tous les instants d'un coup
                 r = np.where((e[0] == 0)[:, None], r[0], np.nan)
                 return tourne(r, erfa.gmst82(J2000, t + dut1)) - s.xyz
         else:
@@ -3785,25 +4836,22 @@ class Moteur(QObject):
                         decal = m["vec"] * m["delta"] - q["vec"] * q["delta"]
 
                 def icrs(t):
-                    T = utc_vers_tdb(t)
-                    terre = self.eph.pv(T)[0][:, TER]
-                    lt = np.linalg.norm(self.eph.pv(T)[0][:, i] - terre, axis=1) / C_AUJ
-                    return self.eph.pv(T - lt)[0][:, i] - terre + decal
+                    P, V = self.eph.pv(utc_vers_tdb(t))
+                    d = P[:, i] - P[:, TER]
+                    return d - V[:, i] * (np.sqrt(np.einsum('ij,ij->i', d, d)) / C_AUJ)[:, None] + decal
             elif o is not None:
                 a, b = utc_vers_tdb(ta) - 0.02, utc_vers_tdb(tb) + 0.02
                 if not self.table.couvre(a - 1, b + 1):
                     return None
-                r, v = self.integ_ui.propage(o.r, o.v, o.ep, [a], tol=1e-12, ng=o.ng)
-                traj = TrajectoireDense(self.integ_ui.propage(r[0], v[0], a, [b], tol=1e-12, ng=o.ng, noeuds=True, hmax=0.5))
+                r, v = self._etat(o, a, 1e-12)
+                traj = TrajectoireDense(self.integ_ui.propage(r, v, a, [b], tol=1e-12, ng=o.ng, noeuds=True, hmax=0.5))
 
                 def icrs(t):
                     T = utc_vers_tdb(t)
                     terre = self.eph.pv(T)[0][:, TER]
-                    d = np.empty((len(t), 3))
-                    for k, x in enumerate(T):
-                        q, w = (z.reshape(3) for z in traj.pv(float(x)))
-                        d[k] = q - w * (np.linalg.norm(q - terre[k]) / C_AUJ) - terre[k]
-                    return d
+                    q, w = traj.pv(T, 0)
+                    d = q - terre
+                    return d - w * (np.sqrt(np.einsum('ij,ij->i', d, d)) / C_AUJ)[:, None]
             elif c.vec is not None:                            # étoile, galaxie, point du ciel : à l'infini
                 fixe = np.asarray(c.vec, float) / np.linalg.norm(c.vec)
 
@@ -3865,7 +4913,7 @@ class Moteur(QObject):
             s["age_tle"] = rep.utc - float(self.sat.ep[c.idx])
             return s
         if c.genre == "pla":
-            p = next(x for x in self._planetes(rep) if x["nom"] == c.nom)
+            p = self._planete(NOMS_CORPS.index(c.nom), rep)
             s.update(r=p["r"], mag=p["mag"], phase=p["phase"], diam=p["diam"])
             return s
         if c.genre == "satn":
@@ -3874,6 +4922,10 @@ class Moteur(QObject):
                      ip=m["ip"], situation=lune_situation(m))
             return s
         o = self.orbite_de(c)
+        if o is None:                                          # candidat retiré de la liste : il n'a plus d'orbite
+            return None
+        if c.genre == "ast":
+            s["classe"] = int(self.mp.cl[c.idx])
         r = float(np.linalg.norm(d + rep.obs - rep.P[SOL]))
         s["r"] = r
         cp = max(-1.0, min(1.0, (r * r + dl * dl - Rs * Rs) / (2 * r * dl)))
@@ -3881,58 +4933,72 @@ class Moteur(QObject):
         s["mag"] = o.H + 5 * math.log10(dl) + getattr(o, "K1", 10.0) * math.log10(r) if getattr(o, "comete", False) \
             else float(magnitude_hg(o.H, o.G, r, dl, Rs))
         s["orbite"] = o
-        P, V = self.eph.pv(o.ep)
-        s["elements"] = elements_de_etat(o.r[0] - P[SOL], o.v[0] - V[SOL])
+        if getattr(o, "elements", None) is None:
+            P, V = self.eph.pv(o.ep)
+            o.elements = elements_de_etat(o.r[0] - P[SOL], o.v[0] - V[SOL])
+        s["elements"] = o.elements
         return s
 
     def ephemeride(self, c, utcs, site=None, stop=None):
         """Tableau de positions précises : liste de dictionnaires."""
         site = site or self.rg.site
-        res = []
-        o = self.orbite_de(c) if c.genre not in ("sat", "pla") else None
-        traj = None
+        utcs = [float(u) for u in utcs]
+        o = self.orbite_de(c) if c.genre not in ("sat", "pla", "satn") else None
+        R = reperes(self.eph, site, utcs, self.rg.get("dut1", 0.0))
+        S, L = np.array([x.P[SOL] - x.obs for x in R]), np.array([x.P[LUN] - x.obs for x in R])
+        mag = None
         if o is not None:
-            ta, tb = utc_vers_tdb(min(utcs)) - 0.02, utc_vers_tdb(max(utcs)) + 0.02
+            T = np.array([x.tdb for x in R])
+            ta, tb = float(T.min()) - 0.02, float(T.max()) + 0.02
             if not self.table.couvre(ta - 1, tb + 1):
                 raise ValueError("période trop éloignée : affiche d'abord cette date sur la carte")
-            r, v = self.integ_ui.propage(o.r, o.v, o.ep, [ta], tol=1e-13, ng=o.ng, stop=stop)
-            traj = TrajectoireDense(self.integ_ui.propage(r[0], v[0], ta, [tb], tol=1e-13, ng=o.ng, noeuds=True,
-                                                          hmax=0.5, stop=stop))
-        for u in utcs:
-            rep = Repere(self.eph, site, u, self.rg.get("dut1", 0.0))
-            m = None
-            if c.genre == "satn":
-                m = self.lune(c.idx, rep)
-                if m is None:
-                    raise ValueError("positions de ce satellite non téléchargées pour cette période : affiche d'abord ces dates sur la carte")
-                d = m["vec"] * m["delta"]
-            else:
-                d = rep.astrometrique(traj.pv)[0] if traj is not None else self.vecteur(c, rep)
-            ra, de, dl = (float(x) for x in vec_radec(d))
-            w = d / dl
-            h, az = rep.altaz(w)
-            us = rep.P[SOL] - rep.obs
-            Rs = float(np.linalg.norm(us))
-            hs, _ = rep.altaz(us / Rs)
-            ul = rep.P[LUN] - rep.obs
-            L = dict(utc=u, ra=ra, de=de, vec=w, delta=dl, alt=float(h), az=float(az), soleil=float(hs),
-                     lune=float(ecart_sec(w, ul / np.linalg.norm(ul))) / 3600, elong=float(ecart_sec(w, us / Rs)) / 3600)
-            r = float(np.linalg.norm(d + rep.obs - rep.P[SOL]))
-            L["r"] = r
-            if o is not None:
-                L["mag"] = o.H + 5 * math.log10(dl) + getattr(o, "K1", 10.0) * math.log10(r) if getattr(o, "comete", False) \
-                    else float(magnitude_hg(o.H, o.G, r, dl, Rs))
-            if m is not None:
-                L["mag"] = m["mag"]
-            res.append(L)
-        for k, L in enumerate(res):                            # mouvement propre, par différences centrées
-            a, b = res[max(k - 1, 0)], res[min(k + 1, len(res) - 1)]
-            dt = (b["utc"] - a["utc"]) * 1440
-            if dt > 0:
-                L["vit"] = float(ecart_sec(a["vec"], b["vec"])) / dt
-                e = np.array([-math.sin(L["ra"] * DEG), math.cos(L["ra"] * DEG), 0])
-                x = b["vec"] - a["vec"]
-                L["pa"] = math.degrees(math.atan2(x @ e, x @ np.cross(L["vec"], e))) % 360
+            r, v = self._etat(o, ta, stop=stop)
+            traj = TrajectoireDense(self.integ_ui.propage(r, v, ta, [tb], tol=1e-13, ng=o.ng, noeuds=True, hmax=0.5, stop=stop))
+            q, w = traj.pv(T, 0)
+            obs = np.array([x.obs for x in R])
+            h, g = q - obs - S, q - np.array([x.P[TER] for x in R])
+            a = -MU * h / (np.einsum('ij,ij->i', h, h) ** 1.5)[:, None] - GM[TER] * g / (np.maximum(np.einsum('ij,ij->i', g, g), 1e-12) ** 1.5)[:, None]
+            d = q - obs
+            for _ in range(5):                                 # temps de lumière
+                lt = (np.sqrt(np.einsum('ij,ij->i', d, d)) / C_AUJ)[:, None]
+                d = q - w * lt + .5 * a * lt * lt - obs
+        elif c.genre == "satn":
+            m = [self.lune(c.idx, x) for x in R]
+            if None in m:
+                raise ValueError("positions de ce satellite non téléchargées pour cette période : affiche d'abord ces dates sur la carte")
+            d, mag = np.array([x["vec"] * x["delta"] for x in m]), np.array([x["mag"] for x in m])
+        else:
+            d = np.array([self.vecteur(c, x) for x in R], float)
+        ra, de, dl = vec_radec(d)
+        w = d / dl[:, None]
+        E = np.array([x.enz for x in R])
+
+        def altaz(u):
+            q = np.einsum('kij,kj->ki', E, u)
+            return np.arcsin(np.clip(q[:, 2] / np.sqrt(np.einsum('ij,ij->i', q, q)), -1, 1)) / DEG, np.arctan2(q[:, 0], q[:, 1]) / DEG % 360
+        h, az = altaz(w)
+        Rs = np.sqrt(np.einsum('ij,ij->i', S, S))
+        hs, _ = altaz(S)
+        elong, lune = ecart_sec(w, S / Rs[:, None]) / 3600, ecart_sec(w, L / np.sqrt(np.einsum('ij,ij->i', L, L))[:, None]) / 3600
+        r = np.sqrt(np.einsum('ij,ij->i', d - S, d - S))
+        if o is not None:
+            mag = o.H + 5 * np.log10(dl) + getattr(o, "K1", 10.0) * np.log10(r) if getattr(o, "comete", False) else magnitude_hg(o.H, o.G, r, dl, Rs)
+        res = [dict(utc=u, ra=x[0], de=x[1], vec=w[k], delta=x[2], alt=x[3], az=x[4], soleil=x[5], lune=x[6], elong=x[7], r=x[8])
+               for k, (u, x) in enumerate(zip(utcs, np.stack([ra, de, dl, h, az, hs, lune, elong, r], 1).tolist()))]
+        if mag is not None:
+            for x, m in zip(res, mag.tolist()):
+                x["mag"] = m
+        n = len(res)
+        if n > 1:                                              # mouvement propre, par différences centrées
+            i, j, t = np.maximum(np.arange(n) - 1, 0), np.minimum(np.arange(n) + 1, n - 1), np.array(utcs)
+            dt = (t[j] - t[i]) * 1440
+            e = np.stack([-np.sin(ra * DEG), np.cos(ra * DEG), 0 * ra], 1)
+            x = w[j] - w[i]
+            with np.errstate(all="ignore"):
+                vit = ecart_sec(w[i], w[j]) / dt
+            pa = np.degrees(np.arctan2((x * e).sum(1), (x * croix(w, e)).sum(1))) % 360
+            for k in np.flatnonzero(dt > 0):
+                res[k]["vit"], res[k]["pa"] = float(vit[k]), float(pa[k])
         return res
 
     def nuit(self, utc, site=None):
@@ -3941,13 +5007,9 @@ class Moteur(QObject):
         midi = math.floor(utc + site.lon / 360.0)              # midi local moyen précédent
         t = midi - site.lon / 360.0 + np.arange(0, 1.0001, 1 / 144)
         P, _ = self.eph.pv(utc_vers_tdb(t))
-        h = []
-        for k, u in enumerate(t):
-            rep_z = 280.46062 + 360.98564737 * u + site.lon
-            z = radec_vec(rep_z, site.lat)
-            s = P[k, SOL] - P[k, TER]
-            h.append(math.degrees(math.asin(s @ z / np.linalg.norm(s))))
-        h = np.array(h)
+        z = radec_vec(280.46062 + 360.98564737 * t + site.lon, np.full(len(t), site.lat))
+        s = P[:, SOL] - P[:, TER]
+        h = np.degrees(np.arcsin(np.einsum('ij,ij->i', s, z) / np.sqrt(np.einsum('ij,ij->i', s, s))))
         for lim in (-18, -12, -6, 0):
             k = np.where(h < lim)[0]
             if len(k):
@@ -4125,14 +5187,10 @@ def find_fields(ra, dec, w, h, nmin, maxf, progress=None, stop=None, rot=0.0):
         res.append((cra, cdec, mem.copy()))
         alive[mem] = False
         dead[mem] = True
-        aff = set()
-        for t in mem:                          # mise a jour incrementale
-            nb = idx.window(idx.band_of(dec[t]), float(ra[t]), float(ra[t]))
-            nb = nb[alive[nb]]
-            if len(nb):
-                aff.update(nb.tolist())
-        if aff:
-            recompute(np.fromiter(aff, np.int64, len(aff)))
+        aff = np.unique(np.concatenate([idx.window(idx.band_of(dec[t]), float(ra[t]), float(ra[t])) for t in mem]))
+        aff = aff[alive[aff]]                  # mise a jour incrementale
+        if len(aff):
+            recompute(aff)
         if progress:
             progress(len(res))
     return res
@@ -4156,6 +5214,9 @@ class Planificateur:
 
     def repere(self, u):
         return Repere(self.mot.eph, self.mot.rg.site, u, self.mot.rg.get("dut1", 0.0))
+
+    def reperes(self, t):
+        return reperes(self.mot.eph, self.mot.rg.site, t, self.mot.rg.get("dut1", 0.0))
 
     def seuil(self, az, h):
         """hauteur exigée dans chaque direction : la hauteur utile, ou l'horizon du site s'il est plus haut."""
@@ -4195,7 +5256,7 @@ class Planificateur:
             q = np.searchsorted(m.mp.neo, j)
             est = (q < len(m.mp.neo)) & (m.mp.neo[np.minimum(q, len(m.mp.neo) - 1)] == j) if len(m.mp.neo) else np.zeros(len(j), bool)
             if est.any():                                      # NEO : intégration précise
-                n = m._groupe("neo", *m._neo_bary, m.mp.ep[m.mp.neo], T, 0.5)
+                n = m._neo(m.mp, T)
                 a, w = int(np.argmin(np.abs(n["t"] - T))), q[est]
                 out[k[est]] = m.calc.positions(n["Rh"][a][w], n["Vh"][a][w], m.mp.H[j[est]], m.mp.G[j[est]], T - n["t"][a], obs_h, vs)
             p = m.proches
@@ -4234,13 +5295,10 @@ class Planificateur:
     def ciel(self, u0):
         """tout le ciel à l'instant u0, avec les perturbations et les passages proches."""
         m = self.mot
-        R = m.calcule(u0)
-        if m.affiner is True:                                  # sans CUDA, le premier calcul était approché
-            m.affiner = "maintenant"
-            R = m.calcule(u0)
+        R = m.calcule(u0, True)
         if m._proches_a_refaire():
             m._fait_proches()
-            R = m.calcule(u0)
+            R = m.calcule(u0, True)
         return R
 
     def choisit_objets(self, R, u0, enz):
@@ -4335,7 +5393,7 @@ class Planificateur:
         a, b, lim = self.nuit(u_aff)
         u0 = (a + b) / 2
         t = np.linspace(a, b, max(3, int(math.ceil((b - a) * 288)) + 1))       # toutes les 5 minutes
-        enz = np.array([self.repere(u).enz for u in t])
+        enz = np.array([x.enz for x in self.reperes(t)])
         self.dit("Position de tous les objets au milieu de la nuit…", 0.1)
         R = self.ciel(u0)
         g, i, v = self.choisit_objets(R, u0, enz)
@@ -4447,13 +5505,10 @@ class Planificateur:
         du site, comme le fait NINA). Mêmes réponses que nina_night_plan du planificateur, en jours TU."""
         out = {"start": None, "end": None, "last_up": None, "never": [], "focus": None, "focus_at": None}
         t = u0 + np.arange(-0.5, 0.5001, 2 / 1440)
-        enz, so = [], []
-        for u in t:
-            rep = self.repere(u)
-            s = rep.P[SOL] - rep.obs
-            enz.append(rep.enz)
-            so.append(float(rep.altaz(s)[0]))
-        ok, enz, z = np.array(so) < soleil, np.array(enz), self.mot.rg.horizon
+        R = self.reperes(t)
+        enz, s = np.array([x.enz for x in R]), np.array([x.P[SOL] - x.obs for x in R])
+        so = np.degrees(np.arcsin(np.einsum('ij,ij->i', enz[:, 2], s) / np.sqrt(np.einsum('ij,ij->i', s, s))))
+        ok, z = so < soleil, self.mot.rg.horizon
         m = int(np.argmin(so))
         if not ok[m]:
             return out
@@ -11082,6 +12137,16 @@ DESSINS = {
 }
 
 
+def decode_images(t):
+    """base64.b85decode, d'un bloc au lieu de caractère par caractère."""
+    v = np.zeros(256, 'u4')
+    v[np.frombuffer(b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~", 'u1')] = np.arange(85)
+    a = t.encode("ascii")
+    n = -len(a) % 5
+    b = (v[np.frombuffer(a + b"~" * n, 'u1')].reshape(-1, 5) @ np.array([52200625, 614125, 7225, 85, 1], 'u4')).astype('>u4').tobytes()
+    return b[:len(b) - n]
+
+
 class Astres:
     """Dessine le Soleil, la Lune et les planètes comme dans l'oculaire."""
     # aplatissement (rayon polaire / équatorial), loi d'éclairement, exposition
@@ -11092,9 +12157,12 @@ class Astres:
 
     def __init__(self):
         self.prog, self.vao, self.tex = None, None, {}
+        self.pretes, self.demandees = {}, set()                # images de satellites dessinées dans un fil à part
+        self.lance = None                                      # fonction qui confie un travail à ce fil
 
     def prepare(self):
         self.tex = {}
+        self.demandees = set()
         self.prog = None
         self.vao = GL.glGenVertexArrays(1)
         p = GLS.compileProgram(GLS.compileShader(VS_A, GL.GL_VERTEX_SHADER), GLS.compileShader(FS_A, GL.GL_FRAGMENT_SHADER), validate=False)
@@ -11102,25 +12170,53 @@ class Astres:
                                                             "uPx", "uDec", "uDemiLon", "uPentes", "uMode", "uAnneaux", "uNuit", "uTex", "uRel", "uAnn", "uNL", "uL", "uPen", "uOmbre")}
         self.prog = p
 
-    def texture(self, nom):
-        """image décompressée et envoyée à la carte graphique au premier besoin."""
-        if nom in self.tex:
-            return self.tex[nom]
-        b = None if nom in DESSINS or nom == "Pluton" or nom.startswith("L:") else base64.b85decode(_IMAGES[nom])
+    @staticmethod
+    def image(nom):
+        """image d'un astre, en tableau (hauteur, largeur, 4)."""
         if nom in DESSINS:                                     # globe à bandes ou anneaux dessinés par le programme
             a = DESSINS[nom]()
         elif nom == "Pluton":
             a = texture_synthetique(nom, (190, 164, 136))
-        elif b is None:                                        # satellite : carte dessinée par le programme
+        elif nom.startswith("L:"):                             # satellite : carte dessinée par le programme
             v = next(x for x in LUNES.values() if x[0] == nom[2:])
             grand = v[3] > 1000
             a = texture_synthetique(v[0], v[5], 512 if grand else 256, 256 if grand else 128)
         else:
-            i = QImage.fromData(b).convertToFormat(QImage.Format_RGBA8888)
+            i = QImage.fromData(decode_images(_IMAGES[nom])).convertToFormat(QImage.Format_RGBA8888)
             if i.isNull():
                 raise ValueError(f"image {nom} illisible")
             a = np.frombuffer(i.constBits(), 'u1').reshape(i.height(), i.bytesPerLine() // 4, 4)[:, :i.width()]
-        a = np.ascontiguousarray(a)
+            return a.copy()                                    # la mémoire de l'image Qt disparaît avec elle
+        return np.ascontiguousarray(a)
+
+    def prepare_images(self):
+        """dans un autre fil, dès l'ouverture : les images des planètes seront prêtes pour la première carte."""
+        for n in (*DESSINS, "Pluton", *(k for k in _IMAGES if k != "Contours")):
+            if n not in self.tex:
+                self.pretes[n] = self.image(n)
+
+    def texture(self, nom):
+        """image envoyée à la carte graphique au premier besoin."""
+        if nom in self.tex:
+            return self.tex[nom]
+        if nom.startswith("L:") and self.lance is not None:
+            a = self.pretes.pop(nom, None)
+            if a is None:                                      # pas encore dessinée : une teinte unie en attendant
+                if nom not in self.demandees:
+                    self.demandees.add(nom)
+                    self.lance(nom)
+                u = "unie " + nom
+                if u not in self.tex:
+                    c = next(x for x in LUNES.values() if x[0] == nom[2:])[5]
+                    self._envoie(u, np.array([[[*c, 255]]], 'u1'))
+                return self.tex[u]
+        else:
+            a = self.pretes.pop(nom, None)
+            if a is None:
+                a = self.image(nom)
+        return self._envoie(nom, a)
+
+    def _envoie(self, nom, a):
         t = GL.glGenTextures(1)
         GL.glBindTexture(GL.GL_TEXTURE_2D, t)
         GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 4)
@@ -11175,6 +12271,8 @@ class Astres:
         R = vue.res
         if self.prog is None or R is None or not vue.rg.get("c_pla", True):
             return []
+        if vue.vus is not None:                                # même image : déjà fait
+            return vue.vus
         l = []
         for q in R["pla"]:
             if q["nom"] not in self.ASPECT or "lum" not in q:
@@ -11186,7 +12284,8 @@ class Astres:
             if ok and r >= 3 and vue._dans(x, y, r * 2.4 + 4):
                 l.append((q, float(x), float(y), float(r)))
         l += vue.lunes_montrees()                              # tri par distance : la planète cache ce qui passe derrière
-        return sorted(l, key=lambda z: -z[0]["delta"])
+        vue.vus = sorted(l, key=lambda z: -z[0]["delta"])
+        return vue.vus
 
     def dessine(self, vue, nuit):
         l = self.visibles(vue)
@@ -11266,7 +12365,7 @@ def saturne_par_an(eph, annees):
 
 def lit_contours():
     """contours de nébuleuses -> [(nom, niveau, vecteurs, centre, rayon en radians)]."""
-    b = zlib.decompress(base64.b85decode(_IMAGES["Contours"]))
+    b = zlib.decompress(decode_images(_IMAGES["Contours"]))
     i = b.index(b"\n")
     d, n, l = np.frombuffer(b, '<i2', offset=i + 1), 0, []
     for x in b[:i].decode().split("|"):
@@ -11334,6 +12433,28 @@ COUL = {"fond": "#070b14", "grille": "#22314a", "texte": "#8fa3bf", "const": "#2
         "eclip": "#8a6d2f", "galact": "#4a3f6b", "horizon": "#7a4a2b", "sel": "#ffe066", "cadre": "#4fd1ff",
         "monture": "#ff6bd6", "neo": "#ff7043", "com": "#5cf2c0", "sat": "#b9c4d6", "gal": "#c58cff", "neb": "#6fc3a8",
         "neocp": "#ffb300", "cand": "#ff4fa3", "piste": "#ffe066", "ast": "#d9c07a"}
+
+
+def polygone(x, y):
+    """ligne brisée de Qt remplie d'un bloc par NumPy, au lieu d'un appel par point."""
+    n = len(x)
+    q = QPolygonF()
+    q.resize(n)
+    m = np.frombuffer(shiboken6.VoidPtr(q.data(), 16 * n, True), float)
+    m[::2], m[1::2] = x, y
+    return q
+
+
+try:
+    _q = QPolygonF([QPointF(1, 2), QPointF(3, 4)])             # d'abord en lecture : est-ce bien l'adresse des points ?
+    if np.frombuffer(shiboken6.VoidPtr(_q.data(), 32, False), float).tolist() != [1.0, 2.0, 3.0, 4.0]:
+        raise ValueError
+    _q = polygone(np.array([1.0, 3.0]), np.array([2.0, 4.0]))
+    if (_q[0].x(), _q[0].y(), _q[1].x(), _q[1].y()) != (1.0, 2.0, 3.0, 4.0):
+        raise ValueError
+except Exception:                                              # autre version de PySide : point par point
+    def polygone(x, y):
+        return QPolygonF([QPointF(a, b) for a, b in zip(np.asarray(x).tolist(), np.asarray(y).tolist())])
 
 
 def hexa(c, a=1.0):
@@ -11425,6 +12546,7 @@ class Vue(QOpenGLWidget):
     menu = Signal(object, object, object)                      # position globale, vecteur, liste
     survol = Signal(object)
     bouge = Signal()
+    manque = Signal()                                          # la carte montre une zone que le moteur n'a pas encore calculée
 
     def __init__(self, reglages, parent=None):
         super().__init__(parent)
@@ -11449,8 +12571,6 @@ class Vue(QOpenGLWidget):
         self.pool = ThreadPoolExecutor(3)
         self.pool_gaia = ThreadPoolExecutor(2)                 # à part : un disque lent ne doit rien bloquer d'autre
         self.a_envoyer = {}
-        self.classes = None
-        self.noms_ast = None
         self.gal = None
         self.gal_vue = None                                    # (centre, demi, mlim, tableau, vecteurs)
         self.cp = None                                         # ciel profond : noms, vecteurs, tailles, est_galaxie
@@ -11468,10 +12588,12 @@ class Vue(QOpenGLWidget):
         self.ancien = 0
         lz = np.frombuffer(zlib.decompress(base64.b85decode("".join(_LIGNES))), '<i2').reshape(-1, 2)
         cou = np.where(lz[:, 0] == 32000)[0]
-        self.lignes, a = [], 0
+        l, a = [], 0
         for b in cou:
-            self.lignes.append(self._dense(radec_vec(lz[a:b, 0] / 90.0, lz[a:b, 1] / 90.0)))
+            l.append(self._dense(radec_vec(lz[a:b, 0] / 90.0, lz[a:b, 1] / 90.0)))
             a = b + 1
+        self.lignes = np.concatenate(l)                        # toutes les constellations bout à bout, et où commence chaque trait
+        self.coupes = np.cumsum([0] + [len(x) for x in l])
         self.nomsc = [(n, radec_vec(float(x), float(y))) for n, x, y in
                       (l.split("|") for l in zlib.decompress(base64.b85decode("".join(_NOMSC))).decode().split(";"))]
         t = np.linspace(0, 360, 361)
@@ -11481,8 +12603,17 @@ class Vue(QOpenGLWidget):
         X = np.cross(Pg, [0, 0, 1.0])
         X /= np.linalg.norm(X)
         self.galact = np.cos(t * DEG)[:, None] * X + np.sin(t * DEG)[:, None] * np.cross(Pg, X)
+        self.vnomsc = np.array([v for _, v in self.nomsc])
         self.astres = Astres()
+        self.astres.lance = self._dessine_lune
+        self.pool.submit(self.astres.prepare_images)
+        self.vus = self.lm = None                              # astres et satellites visibles, calculés une fois par image
+        self.fixe_vue = self.fixe_cle = self.fixe_img = None   # traits fixes gardés en image
+        self.fixe_textes = []
+        self.couleurs = {}
+        self.places = []
         self.contours = lit_contours()
+        self.c_centres, self.c_rayons, self.c_niv = np.array([c[3] for c in self.contours]), np.array([c[4] for c in self.contours]), np.array([c[1] for c in self.contours])
         self.avec_contour = {c[0] for c in self.contours}
         self.calque = Calque(self)
         self.base_vue()
@@ -11533,7 +12664,24 @@ class Vue(QOpenGLWidget):
         self.M = np.array([d * sx, up * sy, f])
         w, h = max(self.width(), 1), max(self.height(), 1)
         self.k = h / (4 * math.tan(min(self.champ, 300) * DEG / 4))      # pixels par unité de projection
+        self.vus = self.lm = None
         return self.M
+
+    def zone(self):
+        """ce que la carte affiche : centre, rayon (radians), magnitudes limites des astéroïdes et des NEO, satellites des planètes ou non."""
+        rg = self.rg
+        return (self.f.copy(), self.demi(), self.lim_ast() if rg.get("c_ast", True) else -99.0,
+                rg.get("lim_neo", 21.0) if rg.get("c_neo", True) else -99.0, self.champ <= 40)
+
+    def _dessine_lune(self, nom):
+        """confie à un autre fil le dessin d'un satellite, puis rafraîchit la carte."""
+        def f():
+            try:
+                self.astres.pretes[nom] = Astres.image(nom)
+                QMetaObject.invokeMethod(self, "update", Qt.QueuedConnection)
+            except Exception:
+                traceback.print_exc()
+        self.pool.submit(f)
 
     def projette(self, v):
         """vecteurs -> (x, y) écran, visible."""
@@ -11601,9 +12749,11 @@ class Vue(QOpenGLWidget):
     # -- données ---------------------------------------------------------------------------------------
     def nouveau_resultat(self, r):
         self.res = r
-        for k in ("ast", "com", "sat"):
+        for k in ("com", "sat"):
             if k in r:
                 self.a_envoyer[k] = r[k]
+        if "ast" in r:
+            self.a_envoyer["ast"] = (r["ast"], r["ast_cl"])
         if "nuages" in r and self.caches:                      # candidats écartés par les filtres
             i = [k for k, x in enumerate(r["nuages_nom"]) if x[0] in self.caches]
             r["nuages"][np.isin(r["nuages_qui"], i), 3] = 99.0
@@ -11616,9 +12766,6 @@ class Vue(QOpenGLWidget):
         self.base_vue()
         self.update()
 
-    def met_classes(self, cl):
-        self.classes = cl
-
     def met_etoiles(self, base, tout):
         self.etoiles = base
         self.a_envoyer["etoiles"] = tout
@@ -11630,6 +12777,8 @@ class Vue(QOpenGLWidget):
 
     def met_gaia(self, g):
         self.gaia = g
+        self.gen += 1                                          # les lectures en cours viennent de l'ancien catalogue
+        self.attente.clear()
         self.tuiles_a_vider = True
         self.et_cpu = {}
         self.vis = []
@@ -11647,6 +12796,9 @@ class Vue(QOpenGLWidget):
     def met_cielprofond(self, noms, v, gal):
         u = radec_vec(v[:, 0], v[:, 1])
         self.cp = (noms, u, v, gal, [" / ".join(n.split("/")) for n in noms])
+        self.cp_t, self.cp_pa = np.nan_to_num(v[:, 2]), np.nan_to_num(v[:, 4])         # tailles et angles sans trous
+        self.cp_court = [n.split("/")[0] for n in noms]
+        self.cp_obscur = np.array([bool(self.OBSCURS.match(n)) for n in noms])
         g = np.where(gal & (v[:, 2] > 0))[0]
         o = np.empty((len(g), 4), 'f4')
         o[:, :3] = u[g]
@@ -11654,7 +12806,7 @@ class Vue(QOpenGLWidget):
         o[:, 3] = 13.5 - 5 * np.log10(np.maximum(v[g, 2], 0.3)) * 0.9
         rap = np.where(v[g, 3] > 0, v[g, 3] / v[g, 2], 1)
         pa = np.nan_to_num(v[g, 4])
-        self.a_envoyer["ngc"] = (o, np.stack([v[g, 2] * 30, rap, pa * DEG], 1))
+        self.a_envoyer["ngc"] = self.ngc = (o, np.stack([v[g, 2] * 30, rap, pa * DEG], 1))
         self.update()
 
     # -- OpenGL ----------------------------------------------------------------------------------------
@@ -11667,6 +12819,16 @@ class Vue(QOpenGLWidget):
             for l in list(self.lots.values()):
                 l.vao, l.extra, l.cap = None, None, 0
             self.tuiles.clear()
+            self.et_cpu = {}
+            self.gen += 1
+            self.attente.clear()
+            self.gal_vue = None
+            # contexte neuf (autre écran, veille…) : tout ce que la carte graphique avait en mémoire est à renvoyer
+            for k, x in (("etoiles", self.et_glob), ("ngc", getattr(self, "ngc", None))):
+                if x is not None:
+                    self.a_envoyer.setdefault(k, x)
+            if self.res is not None and not self.a_envoyer.get("nuages"):
+                self.nouveau_resultat(self.res)
             self.ok_gl = True
             self.carte = GL.glGetString(GL.GL_RENDERER).decode("latin-1")
             try:
@@ -11710,6 +12872,16 @@ class Vue(QOpenGLWidget):
         self.update()
         return res
 
+    def _a_l_ecran(self, e):
+        """tuiles du catalogue e qui touchent vraiment l'écran, de la plus proche du centre à la plus lointaine."""
+        i = e.visibles(self.f, self.demi())
+        if not len(i):
+            return []
+        a = np.arccos(np.clip(e.centres[i] @ self.f, -1, 1)) + e.rayons[i]
+        r = 1.1 * self.k * e.rayons[i] * 2 / (1 + np.cos(np.minimum(a, 2.5))) + 2        # rayon de la tuile, en pixels
+        x, y, ok = self.projette(e.centres[i])
+        return i[ok & self._dans(x, y, r) | (a > 1.2)].tolist()
+
     def _tuiles(self):
         """demande et envoie à la carte graphique les tuiles d'étoiles du champ."""
         e = self.source()
@@ -11724,12 +12896,14 @@ class Vue(QOpenGLWidget):
         vues = set(getattr(self, "vis", []))                   # on ne jette jamais ce qui est à l'écran
         total = sum(l.n for l in self.tuiles.values())
         for c in list(self.tuiles):
-            if len(self.tuiles) <= 90 and total <= 12_000_000 or c in vues:
+            if len(self.tuiles) <= 160 and total <= 12_000_000 or c in vues:
                 break
             l = self.tuiles.pop(c)
             total -= l.n
             l.detruit()
             self.et_cpu.pop(c, None)
+            if c[0] == "gaia" and self.gaia is not None:
+                self.gaia.ordre.pop(c[1], None)
         if e is None or self.champ > 28:
             self.vis = []
             return False
@@ -11741,11 +12915,11 @@ class Vue(QOpenGLWidget):
             for c in [c for c in self.tuiles if c[0] == e.base]:
                 self.tuiles.pop(c).detruit()
                 self.et_cpu.pop(c, None)
-        v = [(e.base, int(i)) for i in e.visibles(self.f, self.demi())[:600 if gaia else 60]]
+        v = [(e.base, i) for i in self._a_l_ecran(e)[:1000 if gaia else 200]]
         fini = all(c in self.tuiles for c in v)
         sec = []
         if gaia and not fini and self.etoiles is not None:     # ASTAP, bien plus légère, remplit l'attente
-            sec = [(self.etoiles.base, int(i)) for i in self.etoiles.visibles(self.f, self.demi())[:60]]
+            sec = [(self.etoiles.base, i) for i in self._a_l_ecran(self.etoiles)[:200]]
         self.vis_ens = set(v) | set(sec)
         for x, l, pool in ((self.etoiles, sec, self.pool), (e, v, self.pool_gaia if gaia else self.pool)):
             for c in l:
@@ -11768,7 +12942,7 @@ class Vue(QOpenGLWidget):
         return fini
 
     def _galaxies(self):
-        if self.gal is None or not self.gal.N or self.champ > 14 or not self.rg.get("c_gal", True):
+        if self.gal is None or not self.gal.N or self.champ > 14 or not self.rg.get("c_gal", True) or time.perf_counter() < getattr(self, "_gal_apres", 0):
             return
         d, m = self.demi(), self.lim_gal()
         g = self.gal_vue
@@ -11786,22 +12960,27 @@ class Vue(QOpenGLWidget):
                 u = radec_vec(ra, de) if len(a) else np.zeros((0, 3))
                 self.gal_vue = (f, dd, mm, a, u)
                 self.a_envoyer["gal"] = (np.concatenate([u, mg[:, None]], 1).astype('f4'), np.stack([r1, ba, pa * DEG], 1))
-            except Exception:
+            except Exception:                                  # disque absent… : nouvel essai dans une demi-minute, pas à chaque image
                 traceback.print_exc()
+                self._gal_apres = time.perf_counter() + 30
             self._gal_att = False
             QMetaObject.invokeMethod(self, "update", Qt.QueuedConnection)
         self.pool.submit(lit)
 
-    def _dessine(self, lot, mode, lims, cols, mi, pe, ma, n=None):
-        if lot.vao is None or not lot.n:
-            return
+    def _style(self, mode, lims, cols, mi, pe, ma):
         u = self.u
         GL.glUniform1i(u["uMode"], mode)
-        GL.glUniform1fv(u["uLim"], 5, (list(lims) + [99] * 5)[:5])
+        GL.glUniform1fv(u["uLim"], 5, np.array((list(lims) + [99] * 5)[:5], 'f4'))
         GL.glUniform4fv(u["uCol"], 5, np.array((list(cols) + [(1, 1, 1, 1)] * 5)[:5], 'f4'))
         GL.glUniform1f(u["uMin"], mi)
         GL.glUniform1f(u["uPente"], pe)
         GL.glUniform1f(u["uMax"], ma)
+
+    def _dessine(self, lot, mode, lims, cols, mi, pe, ma, n=None):
+        if lot.vao is None or not lot.n or n == 0:
+            return
+        if mode is not None:                                   # None : même style que le lot précédent
+            self._style(mode, lims, cols, mi, pe, ma)
         GL.glBindVertexArray(lot.vao)
         if not (lot.extra and 1 in lot.extra):
             GL.glVertexAttrib1f(1, 0.0)
@@ -11820,15 +12999,12 @@ class Vue(QOpenGLWidget):
                 if k in ("gal", "ngc"):
                     self.lots[k].met(a[0])
                     self.lots[k].attribut(2, a[1], 3)
-                elif k == "nuages":
-                    self.lots[k].met(a[0])
+                elif k in ("nuages", "ast"):
+                    self.lots[k].met(a[0], True)
                     if len(a[0]):
                         self.lots[k].attribut(1, a[1], 1)
                 else:
                     self.lots[k].met(a, k != "etoiles")
-                    if k == "ast" and self.classes is not None and len(self.classes) == len(a):
-                        self.lots[k].attribut(1, self.classes, 1)
-                        self.classes = None
             if getattr(self, "tuiles_a_vider", False):
                 for l in self.tuiles.values():
                     l.detruit()
@@ -11857,21 +13033,22 @@ class Vue(QOpenGLWidget):
             if rg.get("c_etoiles", True):
                 m = self.lim_etoiles()
                 b = (0.93, 0.95, 1.0, 1.0)
-                if self.champ > 28 or not complet:             # en attendant les tuiles : ce qui est déjà en mémoire
-                    self._dessine(self.lots["etoiles"], 0, [m], [b], 1.0, 1.05, 12)
+                if (self.champ > 28 or not complet) and self.et_glob is not None:      # en attendant les tuiles : ce qui est déjà en mémoire
+                    n = bisect.bisect_right(self.et_glob[:, 3], m)                     # triées par éclat : les invisibles restent en mémoire
+                    self._dessine(self.lots["etoiles"], 0, [m], [b], 1.0, 1.05, 12, n)
                     if self.source() is self.gaia and self.gaia is not None and self.etoiles is not None:
-                        for i in self.etoiles.visibles(self.f, self.demi()):
-                            l = self.tuiles.get((self.etoiles.base, int(i)))
+                        self._style(0, [m], [b], 1.0, 1.05, 14)
+                        for i in self._a_l_ecran(self.etoiles):
+                            l = self.tuiles.get((self.etoiles.base, i))
                             if l is not None:
-                                self._dessine(l, 0, [m], [b], 1.0, 1.05, 14)
+                                self._dessine(l, None, None, None, 0, 0, 0, bisect.bisect_right(self.et_cpu[self.etoiles.base, i][:, 3], m))
                 if self.champ <= 28:
                     if self.brill and self.gaia is not None and self.source() is self.gaia:
                         self._dessine(self.lots["etoiles"], 0, [m], [b], 1.0, 1.05, 14, self.brill)      # Gaia n'a pas les étoiles les plus brillantes
-                    for i in getattr(self, "vis", []):
+                    self._style(0, [m], [b], 1.0, 1.05, 14)
+                    for i in self.vis:
                         if i in self.tuiles:                   # triées par magnitude : seules les visibles sont envoyées
-                            n = int(np.searchsorted(self.et_cpu[i][:, 3], m, "right"))
-                            if n:
-                                self._dessine(self.tuiles[i], 0, [m], [b], 1.0, 1.05, 14, n)
+                            self._dessine(self.tuiles[i], None, None, None, 0, 0, 0, bisect.bisect_right(self.et_cpu[i][:, 3], m))
             if rg.get("c_ast", True) or rg.get("c_neo", True):
                 m = self.lim_ast() if rg.get("c_ast", True) else -99
                 n = rg.get("lim_neo", 21.0) if rg.get("c_neo", True) else -99
@@ -11899,33 +13076,37 @@ class Vue(QOpenGLWidget):
             GL.glDisable(GL.GL_PROGRAM_POINT_SIZE)
         self.ms = (time.perf_counter() - t0) * 1e3
         self._ips.append(time.perf_counter())
+        if self.res is not None and "zone" in self.res and not zone_couvre(self.res["zone"], self.zone()):
+            self.manque.emit()
 
     # -- habillage : grille, noms, trajectoires --------------------------------------------------------
     def _coul(self, c, a=255):
-        q = QColor(COUL.get(c, c))
-        if self.rg.get("nuit", False):
-            q = QColor(min(255, int(q.red() * .5 + q.green() * .4 + q.blue() * .15) + 30), 0, 0)
-        q.setAlpha(a)
+        k = (c, a, bool(self.rg.get("nuit", False)))
+        q = self.couleurs.get(k)
+        if q is None:
+            q = QColor(COUL.get(c, c))
+            if k[2]:
+                q = QColor(min(255, int(q.red() * .5 + q.green() * .4 + q.blue() * .15) + 30), 0, 0)
+            q.setAlpha(a)
+            self.couleurs[k] = q
         return q
 
     def _trait(self, p, v, garde=None):
         x, y, ok = self.projette(v)
-        if garde is not None:
-            ok = ok & garde
+        self._ligne(p, x, y, ok if garde is None else ok & garde)
+
+    def _ligne(self, p, x, y, ok):
+        """ligne brisée déjà projetée, interrompue là où elle sort franchement de l'écran."""
         W, H = self.width(), self.height()
-        prs = (x > -W) & (x < 2 * W) & (y > -H) & (y < 2 * H) & ok
-        ch = QPainterPath()
-        dess = False
-        for a, b, o in zip(x.tolist(), y.tolist(), prs.tolist()):
-            if o:
-                if dess:
-                    ch.lineTo(a, b)
-                else:
-                    ch.moveTo(a, b)
-                dess = True
-            else:
-                dess = False
-        p.drawPath(ch)
+        g = (x > -W) & (x < 2 * W) & (y > -H) & (y < 2 * H) & ok
+        if g.all():
+            if len(x) > 1:
+                p.drawPolyline(polygone(x, y))
+            return
+        d = np.flatnonzero(np.diff(np.concatenate([[False], g, [False]]))).tolist()
+        for a, b in zip(d[::2], d[1::2]):
+            if b - a > 1:
+                p.drawPolyline(polygone(x[a:b], y[a:b]))
 
     def _dans(self, x, y, m=0):
         return (x > -m) & (x < self.width() + m) & (y > -m) & (y < self.height() + m)
@@ -11938,46 +13119,49 @@ class Vue(QOpenGLWidget):
         p.setPen(QPen(self._coul("grille"), 1))
         f = QFont(self.font())
         f.setPixelSize(11)
-        p.setFont(f)
         pole = abs(de0) + d > 88
         pr = 15 * next((x for x in (1 / 3600, 2 / 3600, 5 / 3600, 10 / 3600, 20 / 3600, 1 / 60, 2 / 60, 5 / 60, 10 / 60, .25, .5, 1, 2)
                         if 15 * x * math.cos(min(abs(de0), 87) * DEG) >= pd * .75), 2)
         dl = 180 if pole else min(180, d / max(math.cos(min(89, abs(de0) + d) * DEG), .02) + pr)
         a0, a1 = max(-90, de0 - d - pd), min(90, de0 + d + pd)
-        t = np.linspace(a0, a1, 60)
-        for r in np.arange(math.ceil((ra0 - dl) / pr), math.floor((ra0 + dl) / pr) + 1) * pr:
-            p.setPen(QPen(self._coul("grille"), 1))
-            v = radec_vec(np.full(60, r), t)
-            self._trait(p, v)
-            s = sexa((r % 360) / 15, dec=0)
-            self._cote(p, v, s if pr < .25 else s[:6] if pr < 15 else s[:3])
-        tr = np.linspace(ra0 - dl, ra0 + dl, 120)
-        for e in np.arange(math.ceil(a0 / pd), math.floor(a1 / pd) + 1) * pd:
-            if abs(e) > 89.99:
-                continue
-            p.setPen(QPen(self._coul("grille"), 1))
-            v = radec_vec(tr, np.full(120, e))
-            self._trait(p, v)
-            g = sexa(e, True, 0, ("°", "'", '"'))
-            self._cote(p, v, g if pd < 1 / 60 else g[:-3] if pd < 1 else g[:4])
+        l = []
+        c = np.arange(math.ceil((ra0 - dl) / pr), math.floor((ra0 + dl) / pr) + 1) * pr
+        if len(c):
+            v = radec_vec(*np.broadcast_arrays(c[:, None], np.linspace(a0, a1, 60)))
+            for r, x, y, ok in zip(c, *self.projette(v)):
+                s = sexa((r % 360) / 15, dec=0)
+                l.append((x, y, ok, s if pr < .25 else s[:6] if pr < 15 else s[:3]))
+        c = np.arange(math.ceil(a0 / pd), math.floor(a1 / pd) + 1) * pd
+        c = c[np.abs(c) <= 89.99]
+        if len(c):
+            v = radec_vec(*np.broadcast_arrays(np.linspace(ra0 - dl, ra0 + dl, 120), c[:, None]))
+            for e, x, y, ok in zip(c, *self.projette(v)):
+                g = sexa(e, True, 0, ("°", "'", '"'))
+                l.append((x, y, ok, g if pd < 1 / 60 else g[:-3] if pd < 1 else g[:4]))
+        for x, y, ok, texte in l:
+            self._ligne(p, x, y, ok)
+            q = self._cote(x, y, ok)
+            if q is not None:
+                self.fixe_textes.append((f, ("texte", 150), q, texte))
 
-    def _cote(self, p, v, texte):
-        """écrit la coordonnée là où la ligne coupe le bord gauche ou le bord bas, quelle que soit l'orientation."""
+    def _cote(self, x, y, ok):
+        """où écrire la coordonnée d'une ligne : là où elle coupe le bord gauche ou le bord bas, quelle que soit l'orientation."""
         W, H = self.width(), self.height()
-        x, y, ok = self.projette(v)
         a, b, c, d = x[:-1], y[:-1], x[1:], y[1:]
         g = ok[:-1] & ok[1:]
-        p.setPen(self._coul("texte", 150))
-        k = np.where(g & ((a < 0) != (c < 0)))[0]              # bord gauche
-        for i in k[:1]:
+        k = np.flatnonzero(g & ((a < 0) != (c < 0)))           # bord gauche
+        if len(k):
+            i = k[0]
             yy = b[i] + (d[i] - b[i]) * (0 - a[i]) / (c[i] - a[i])
             if 16 < yy < H - 26:
-                return p.drawText(QPointF(4, float(yy) - 3), texte)
-        k = np.where(g & ((b > H) != (d > H)))[0]              # bord bas
-        for i in k[:1]:
+                return QPointF(4, float(yy) - 3)
+        k = np.flatnonzero(g & ((b > H) != (d > H)))           # bord bas
+        if len(k):
+            i = k[0]
             xx = a[i] + (c[i] - a[i]) * (H - b[i]) / (d[i] - b[i])
             if 34 < xx < W - 90:
-                return p.drawText(QPointF(float(xx) + 3, H - 6), texte)
+                return QPointF(float(xx) + 3, H - 6)
+        return None
 
     @staticmethod
     def trajet_entre(d, u, n=2):
@@ -12082,28 +13266,8 @@ class Vue(QOpenGLWidget):
                 d.addEllipse(QPointF(x, y), r, r)
                 ch = ch.subtracted(d)
             p.setClipPath(ch)
-        if rg.get("c_grille", True):
-            self._grille(p)
-        if rg.get("c_const", True):
-            p.setPen(QPen(self._coul("const", 200), 1.1))
-            for l in self.lignes:
-                if (l @ self.f).max() > math.cos(min(self.demi() + .2, math.pi)):
-                    self._trait(p, l)
-            if self.champ > 12:
-                f = QFont(self.font())
-                f.setPixelSize(12)
-                f.setItalic(True)
-                p.setFont(f)
-                p.setPen(self._coul("nomc", 190))
-                for n, v in self.nomsc:
-                    x, y, ok = self.projette(v)
-                    if ok and self._dans(x, y):
-                        p.drawText(QRectF(x - 80, y - 8, 160, 16), Qt.AlignCenter, n)
+        self._fixe(p)
         if rg.get("c_eclip", True):
-            p.setPen(QPen(self._coul("eclip"), 1.2, Qt.DashLine))
-            self._trait(p, self.eclip)
-            p.setPen(QPen(self._coul("galact"), 1.2, Qt.DotLine))
-            self._trait(p, self.galact)
             s = next((q for q in R["pla"] if q["nom"] == "Soleil"), None) if R is not None else None
             if s is not None:                                  # point opposé au Soleil
                 x, y, ok = self.projette(-np.asarray(s["vec"], float))
@@ -12117,8 +13281,6 @@ class Vue(QOpenGLWidget):
                     f.setPixelSize(11)
                     p.setFont(f)
                     p.drawText(QPointF(x + 13, y + 15), "Opposition")
-        if rg.get("c_neb", True):
-            self._contours(p)
         p.setClipping(False)
         if R is not None and rg.get("c_horizon", True):
             self._horizon(p, R["rep"])
@@ -12188,6 +13350,70 @@ class Vue(QOpenGLWidget):
             p.drawText(QRectF(20, 20, self.width() - 40, 60), Qt.AlignLeft | Qt.TextWordWrap, self.msg)
         self._bords(p)
 
+    def _fixe(self, p):
+        """grille, constellations, écliptique et contours : ils ne dépendent que de la vue. Tant qu'elle ne bouge pas, les traits
+        sont recollés d'un bloc depuis une image ; les textes, eux, sont toujours écrits directement."""
+        rg = self.rg
+        dpr = self.devicePixelRatioF()
+        cle = (self.M.tobytes(), self.k, self.width(), self.height(), dpr, self.champ, self.font().key(),
+               *(bool(rg.get(k, d)) for k, d in (("nuit", False), ("c_grille", True), ("c_const", True), ("c_eclip", True), ("c_neb", True))))
+        if cle != self.fixe_cle:
+            if cle != self.fixe_vue:                           # la vue vient de changer : une image ne servirait peut-être qu'une fois
+                self.fixe_vue, self.fixe_cle, self.fixe_img = cle, None, None
+                self._trace_fixe(p)
+                return self._ecrit_fixe(p)
+            i = QImage(math.ceil(self.width() * dpr), math.ceil(self.height() * dpr), QImage.Format_ARGB32_Premultiplied)
+            i.setDevicePixelRatio(dpr)
+            i.fill(0)
+            q = QPainter(i)
+            q.setRenderHint(QPainter.Antialiasing)
+            self._trace_fixe(q)
+            q.end()
+            self.fixe_cle, self.fixe_img = cle, i
+        p.drawImage(QPointF(0, 0), self.fixe_img)
+        self._ecrit_fixe(p)
+
+    def _ecrit_fixe(self, p):
+        police = None
+        for f, c, ou, t in self.fixe_textes:
+            if f is not police:
+                p.setFont(f)
+                police = f
+            p.setPen(self._coul(*c))
+            if isinstance(ou, QRectF):
+                p.drawText(ou, Qt.AlignCenter, t)
+            else:
+                p.drawText(ou, t)
+
+    def _trace_fixe(self, p):
+        rg = self.rg
+        self.fixe_textes = []
+        p.setBrush(Qt.NoBrush)
+        if rg.get("c_grille", True):
+            self._grille(p)
+        if rg.get("c_const", True):
+            p.setPen(QPen(self._coul("const", 200), 1.1))
+            c = self.coupes
+            vus = np.maximum.reduceat(self.lignes @ self.f, c[:-1]) > math.cos(min(self.demi() + .2, math.pi))
+            x, y, ok = self.projette(self.lignes)
+            for i in np.flatnonzero(vus).tolist():
+                a, b = c[i], c[i + 1]
+                self._ligne(p, x[a:b], y[a:b], ok[a:b])
+            if self.champ > 12:
+                f = QFont(self.font())
+                f.setPixelSize(12)
+                f.setItalic(True)
+                x, y, ok = self.projette(self.vnomsc)
+                for i in np.flatnonzero(ok & self._dans(x, y)).tolist():
+                    self.fixe_textes.append((f, ("nomc", 190), QRectF(x[i] - 80, y[i] - 8, 160, 16), self.nomsc[i][0]))
+        if rg.get("c_eclip", True):
+            p.setPen(QPen(self._coul("eclip"), 1.2, Qt.DashLine))
+            self._trait(p, self.eclip)
+            p.setPen(QPen(self._coul("galact"), 1.2, Qt.DotLine))
+            self._trait(p, self.galact)
+        if rg.get("c_neb", True):
+            self._contours(p)
+
     def _horizon(self, p, rep):
         a = np.linspace(0, 360, 181)
         hz = self.rg.horizon
@@ -12205,11 +13431,12 @@ class Vue(QOpenGLWidget):
 
     def _place(self, x, y, w, h=13):
         """vrai si l'étiquette ne recouvre pas une autre."""
-        r = QRectF(x, y - h + 2, w, h)
-        for q in self.places:
-            if q.intersects(r):
+        x, y = float(x), float(y) + 2
+        X, Y = x + w, y - h
+        for a, b, c, d in self.places:
+            if a < X and x < c and b < y and Y < d:
                 return False
-        self.places.append(r)
+        self.places.append((x, Y, X, y))
         return True
 
     def _etiquette(self, p, x, y, t, c, force=False):
@@ -12223,6 +13450,8 @@ class Vue(QOpenGLWidget):
         R = self.res
         if R is None or not R.get("lunes") or not self.rg.get("c_satn", True) or not self.rg.get("c_pla", True):
             return []
+        if self.lm is not None:                                # même image : déjà fait
+            return self.lm
         x, y, ok = self.projette(np.array([m["vec"] for m in R["lunes"]]))
         px = DEG / 3600 * self.k                               # pixels par seconde d'arc au centre
         planetes = {q["nom"]: q for q in R["pla"]}
@@ -12242,6 +13471,7 @@ class Vue(QOpenGLWidget):
                 if rp < 3 and m["sep"] * px < 6:               # confondu avec le point de la planète
                     continue
                 l.append(({**m, "point": max(.3, min(1.0, t / 1.4))}, float(X), float(Y), float(point)))
+        self.lm = l
         return l
 
     def _noms_lunes(self, p, R):
@@ -12321,36 +13551,25 @@ class Vue(QOpenGLWidget):
     def _noms(self, p, R):
         rg = self.rg
         cz = math.cos(min(self.demi(), math.pi))
-        for k, noms, c, act, lim, nb in (("com", self.noms_com, "com", "c_com", rg.get("lim_com", 18.0), 40),
-                                         ("ast", None, "ast", "c_ast", self.lim_ast(), 70)):
-            if k not in R or not rg.get(act, True) and k != "ast":
-                continue
-            a = R[k]
-            if k == "ast":
-                d = a[:, 0] * self.f[0] + a[:, 1] * self.f[1] + a[:, 2] * self.f[2]
-                i = np.where(d.astype('f4') > cz)[0]
-                if not len(i) or self.mp is None:
-                    continue
-                neo = self.mp.cl[i] == CL_NEO
-                ln = rg.get("lim_neo", 21.0) if rg.get("c_neo", True) else -99
-                la = min(lim, 99) if rg.get("c_ast", True) else -99
-                i = i[np.where(neo, a[i, 3] < min(ln, 14 + 5.4 * math.log10(100 / self.champ)), (a[i, 3] < la) & (a[i, 3] < la - (1 if self.champ > 8 else 0)))]
-                neo = self.mp.cl[i] == CL_NEO
-                i = i[np.lexsort((a[i, 3], ~neo))][:nb]
-            else:
-                d = a[:, :3] @ self.f
-                i = np.where((d > cz) & (a[:, 3] < lim))[0]
-                i = i[np.argsort(a[i, 3])][:nb]
-            if not len(i):
-                continue
+        f = self.f.astype('f4')
+        if "com" in R and rg.get("c_com", True):
+            a = R["com"]
+            i = np.flatnonzero((a[:, 3] < rg.get("lim_com", 18.0)) & (a[:, :3] @ f > cz))
+            i = i[np.argsort(a[i, 3])][:40]
             x, y, ok = self.projette(a[i, :3].astype(float))
-            for j, X, Y, o in zip(i, x, y, ok):
-                if o and self._dans(X, Y):
-                    if k == "ast":
-                        n = re.sub(r"^\(\d+\) (?=.*[a-z])", "", self.mp.nom_de(j))
-                        self._etiquette(p, X, Y, n, "neo" if self.mp.cl[j] == CL_NEO else "ast")
-                    else:
-                        self._etiquette(p, X, Y, re.sub(r"^([CPDXAI]/[^(]*|\d+[PDI]/[^(]*).*", r"\1", noms[j]).strip(), "com")
+            for j, X, Y, o in zip(i.tolist(), x.tolist(), y.tolist(), (ok & self._dans(x, y)).tolist()):
+                if o:
+                    self._etiquette(p, X, Y, re.sub(r"^([CPDXAI]/[^(]*|\d+[PDI]/[^(]*).*", r"\1", R["noms_com"][j]).strip(), "com")
+        if "ast" in R and len(R["ast"]):
+            a, neo, mp = R["ast"], R["ast_cl"] == CL_NEO, R["mp"]
+            ln = min(rg.get("lim_neo", 21.0), 14 + 5.4 * math.log10(100 / self.champ)) if rg.get("c_neo", True) else -99
+            la = self.lim_ast() - (1 if self.champ > 8 else 0) if rg.get("c_ast", True) else -99
+            i = np.flatnonzero((a[:, 3] < np.where(neo, np.float32(ln), np.float32(la))) & (a[:, :3] @ f > cz))
+            i = i[np.lexsort((a[i, 3], ~neo[i]))][:70]
+            x, y, ok = self.projette(a[i, :3].astype(float))
+            for j, X, Y, o in zip(i.tolist(), x.tolist(), y.tolist(), (ok & self._dans(x, y)).tolist()):
+                if o:
+                    self._etiquette(p, X, Y, mp.court(R["ast_i"][j]), "neo" if neo[j] else "ast")
         if "nuages_nom" in R and rg.get("c_neocp", True):
             for n, v, ray, ty in R["nuages_nom"]:
                 if ty == "cache":
@@ -12365,12 +13584,12 @@ class Vue(QOpenGLWidget):
                         self._etiquette(p, x + 2, y, f"{n} {v[3]:.1f}".replace(".", ","), c, True)
         if "sat" in R and rg.get("c_sat", True) and self.champ < 10:
             a = R["sat"]
-            i = np.where((a[:, 3] < 2) & (a[:, :3] @ self.f > cz))[0][:60]
+            i = np.flatnonzero((a[:, 3] < 2) & (a[:, :3] @ f > cz))[:60]
             if len(i):
                 x, y, ok = self.projette(a[i, :3].astype(float))
-                for j, X, Y, o in zip(i, x, y, ok):
-                    if o and self._dans(X, Y):
-                        self._etiquette(p, X, Y, self.noms_sat[j], "sat")
+                for j, X, Y, o in zip(i.tolist(), x.tolist(), y.tolist(), (ok & self._dans(x, y)).tolist()):
+                    if o:
+                        self._etiquette(p, X, Y, R["noms_sat"][R["sat_i"][j]], "sat")
 
     volet_g = volet_d = poignees = False
     CHAMP_MIN = 8 / 3600                                       # degrés : assez serré pour Uranus et Neptune
@@ -12409,25 +13628,22 @@ class Vue(QOpenGLWidget):
             p.setPen(self._coul("texte"))
             p.drawText(QRectF(X + 126, 72 + 17 * i, 140, 16), Qt.AlignLeft | Qt.AlignVCenter, str(b))
 
-    mp = None
     caches = frozenset()
-    noms_com = noms_sat = ()
 
     OBSCURS = re.compile(r"(Sh2|LBN|LDN|LND|B\d|vdB|VDB|DWB|Latysev|Abell|Barnard|Cr|Gum|RCW|Ced|HCG|PK)")
 
     def _contours(self, p):
         """vrais contours des nébuleuses, relevés sur les plaques DSS à trois niveaux de brillance."""
-        d = self.demi()
+        r = self.c_rayons
+        g = (self.c_centres @ self.f >= np.cos(np.minimum(self.demi() + r, math.pi))) & (2 * r * self.k >= 9)
+        if self.champ > 60:
+            g &= self.c_niv <= 1
         p.setBrush(Qt.NoBrush)
-        for nom, niv, v, c, r in self.contours:
-            if float(c @ self.f) < math.cos(min(d + r, math.pi)):
-                continue
-            t = 2 * r * self.k                                 # taille à l'écran
-            if t < 9 or self.champ > 60 and niv > 1:
-                continue
-            pas = max(1, int(len(v) / (t * 1.5)))
+        for i in np.flatnonzero(g).tolist():
+            _, niv, v, _, r = self.contours[i]
+            pas = max(1, int(len(v) / (2 * r * self.k * 1.5)))  # moins de points quand le contour est petit à l'écran
             p.setPen(QPen(self._coul("neb", {1: 120, 2: 165, 3: 215}[niv]), {1: 1.0, 2: 1.1, 3: 1.3}[niv]))
-            self._trait(p, np.concatenate([v[::pas], v[:1]]) if pas > 1 else np.concatenate([v, v[:1]]))
+            self._trait(p, np.concatenate([v[::pas], v[:1]]))
 
     def _remplaces(self):
         """objets dont l'ellipse du catalogue fait double emploi avec un vrai contour."""
@@ -12445,41 +13661,39 @@ class Vue(QOpenGLWidget):
         noms, u, v, gal, lis = self.cp
         remp = self._remplaces()
         cz = math.cos(min(self.demi(), math.pi))
-        d = u @ self.f
         px = self.par_px() * 60                                # minutes d'arc par pixel
-        t = np.nan_to_num(v[:, 2])
-        g = (d > cz) & ((t / px > 7) | (t == 0) & (self.champ < 100))
-        g &= np.where(t == 0, self.rg.get("c_etoiles", True), np.where(gal, self.rg.get("c_gal", True), self.rg.get("c_neb", True)))
-        i = np.where(g)[0]
+        t, rg = self.cp_t, self.rg
+        g = (u @ self.f > cz) & ((t / px > 7) | (t == 0) & (self.champ < 100))
+        g &= np.where(t == 0, rg.get("c_etoiles", True), np.where(gal, rg.get("c_gal", True), rg.get("c_neb", True)))
+        i = np.flatnonzero(g)
         e = i[t[i] > 0]
         e = e[t[e] / px / 2 < 0.4 * self.height()]             # pas de cercle plus grand que la carte
         if self.champ > 18:                                    # grand champ : seulement les objets classiques
-            e = e[[not self.OBSCURS.match(noms[k]) for k in e]] if len(e) else e
+            e = e[~self.cp_obscur[e]]
         i = np.concatenate([i[t[i] == 0][:60], e[np.argsort(-t[e])][:60]]).astype(int)
         if not len(i):
             return
         x, y, ok = self.projette(u[i])
+        i, x, y = (z[ok & self._dans(x, y, 60)].tolist() for z in (i, x, y))
         p.setBrush(Qt.NoBrush)
-        for j, X, Y, o in zip(i, x, y, ok):
-            if not o or not self._dans(X, Y, 60):
-                continue
+        for j, X, Y in zip(i, x, y):
             if t[j] == 0:
-                if self.rg.get("c_noms", True):
-                    self._etiquette(p, X, Y, noms[j].split("/")[0], "texte")
+                if rg.get("c_noms", True):
+                    self._etiquette(p, X, Y, self.cp_court[j], "texte")
                 continue
             a = t[j] / px / 2
             if not gal[j] and not remp[j]:
                 p.setPen(QPen(self._coul("neb", 150), 1.0, Qt.SolidLine))
                 b = a * (v[j, 3] / v[j, 2] if v[j, 3] > 0 else 1)
                 n = self.M @ (np.array([0, 0, 1.0]) - u[j] * u[j][2])
-                an = math.degrees(math.atan2(n[0], n[1])) - self.mir * np.nan_to_num(v[j, 4])
+                an = math.degrees(math.atan2(n[0], n[1])) - self.mir * self.cp_pa[j]
                 p.save()
                 p.translate(X, Y)
                 p.rotate(an)
                 p.drawEllipse(QPointF(0, 0), min(b, 4000), min(a, 4000))
                 p.restore()
             if self.rg.get("c_noms", True) and a > 5:
-                self._etiquette(p, X + min(a, 80) * .7, Y - min(a, 80) * .5, noms[j].split("/")[0], "gal" if gal[j] else "neb")
+                self._etiquette(p, X + min(a, 80) * .7, Y - min(a, 80) * .5, self.cp_court[j], "gal" if gal[j] else "neb")
 
     def _cadre(self, p, cen, c, rot, optique=None):
         """rectangle du capteur projeté sur le ciel."""
@@ -12594,20 +13808,19 @@ class Vue(QOpenGLWidget):
                 s = float(ecart_sec(q["vec"], u)) - q["diam"] / 2
                 if s < ray_deg * 3600:
                     l.append((max(s, 0), f"{q['nom']}, mag {q['mag']:.1f}", Cible("pla", q["nom"], q["i"], q["vec"])))
-            if "ast" in R and (rg.get("c_ast", True) or rg.get("c_neo", True)):
-                a = R["ast"]
-                d = a[:, 0] * np.float32(u[0]) + a[:, 1] * np.float32(u[1]) + a[:, 2] * np.float32(u[2])
-                i = np.where(d > cr - 2e-7)[0]
-                neo = self.mp.cl[i] == CL_NEO
-                i = i[np.where(neo, a[i, 3] <= rg.get("lim_neo", 21.0), a[i, 3] <= max(self.lim_ast(), 0))]
-                for j, s in zip(i, sep(a[i, :3]) if len(i) else []):
+            if "ast" in R and len(R["ast"]):                   # seulement ce qui est affiché : une case décochée n'est pas cliquable
+                a, rang, neo, mp = R["ast"], R["ast_i"], R["ast_cl"] == CL_NEO, R["mp"]
+                lim = np.where(neo, np.float32(rg.get("lim_neo", 21.0) if rg.get("c_neo", True) else -99), np.float32(self.lim_ast() if rg.get("c_ast", True) else -99))
+                i = np.flatnonzero((a[:, 3] <= lim) & (a[:, :3] @ u.astype('f4') > cr - 2e-7))
+                for j, s in zip(i.tolist(), sep(a[i, :3]).tolist() if len(i) else []):
                     if s < ray_deg * 3600:
-                        l.append((float(s), f"{self.mp.nom_de(j)}, {NOMS_CLASSES[self.mp.cl[j]]}, mag {a[j, 3]:.1f}",
-                                  Cible("ast", self.mp.nom_de(j), int(j), a[j, :3])))
+                        k = int(rang[j])
+                        nm = mp.nom_de(k)
+                        l.append((s, f"{nm}, {NOMS_CLASSES[mp.cl[k]]}, mag {a[j, 3]:.1f}", Cible("ast", nm, k, a[j, :3])))
             if "com" in R and rg.get("c_com", True):
-                a = R["com"]
-                for j in np.where((a[:, :3] @ u > cr) & (a[:, 3] < rg.get("lim_com", 18.0)))[0]:
-                    l.append((float(sep(a[j, :3])), f"{self.noms_com[j]}, comète, mag {a[j, 3]:.1f}", Cible("com", self.noms_com[j], int(j), a[j, :3])))
+                a, nm = R["com"], R["noms_com"]
+                for j in np.flatnonzero((a[:, :3] @ u > cr) & (a[:, 3] < rg.get("lim_com", 18.0))).tolist():
+                    l.append((float(sep(a[j, :3])), f"{nm[j]}, comète, mag {a[j, 3]:.1f}", Cible("com", nm[j], j, a[j, :3])))
             if "nuages_nom" in R and rg.get("c_neocp", True):
                 for nm, v, ray, ty in R["nuages_nom"]:
                     if ty == "cache":
@@ -12616,9 +13829,10 @@ class Vue(QOpenGLWidget):
                     if s < ray_deg * 3600:
                         l.append((s, f"{nm}, {'NEOCP' if ty == 'neocp' else 'mon candidat'}, mag {v[3]:.1f}", Cible(ty, nm, None, v[:3])))
             if "sat" in R and rg.get("c_sat", True):
-                a = R["sat"]
-                for j in np.where((a[:, :3] @ u > cr) & (a[:, 3] < 2))[0]:
-                    l.append((float(sep(a[j, :3])), f"{self.noms_sat[j]}, satellite, {R['sat_km'][j]:.0f} km", Cible("sat", self.noms_sat[j], int(j), a[j, :3])))
+                a, nm = R["sat"], R["noms_sat"]
+                for j in np.flatnonzero((a[:, :3] @ u > cr) & (a[:, 3] < 2)).tolist():
+                    k = int(R["sat_i"][j])
+                    l.append((float(sep(a[j, :3])), f"{nm[k]}, satellite, {R['sat_km'][j]:.0f} km", Cible("sat", nm[k], k, a[j, :3])))
         if self.cp is not None:
             noms, w, v, gal, _ = self.cp
             for j in np.where(w @ u > math.cos(min(ray_deg + .5, 90) * DEG))[0]:
@@ -12640,12 +13854,12 @@ class Vue(QOpenGLWidget):
                           {"type": "galaxie (REGALADE)", "mag": mg, "taille": (r1 / 30, r1 * ba / 30, pa)})))
         if rg.get("c_etoiles", True) and (self.source() is not None or self.et_glob is not None):
             m = self.lim_etoiles()
-            src = [(c, self.et_cpu[c]) for c in self.vis if c in self.et_cpu] if self.champ <= 28 else [(None, self.et_glob)]
-            if self.et_glob is not None and (not src or src[0][0][0] == "gaia"):
+            src = [(c, self.et_cpu[c]) for c in self.vis if c in self.et_cpu] if self.champ <= 28 else []
+            if self.et_glob is not None and (not src or src[0][0][0] == "gaia"):       # grand champ, tuiles pas encore lues, ou étoiles trop brillantes pour Gaia
                 src.append((None, self.et_glob[:self.brill] if src else self.et_glob))
             vues = []
             for c, a in src:
-                a = a[:int(np.searchsorted(a[:, 3], m, "right"))]
+                a = a[:bisect.bisect_right(a[:, 3], m)]
                 q = sorted((float(sep(a[j, :3])), int(j)) for j in np.where(a[:, :3] @ u.astype('f4') > cr - 2e-7)[0])
                 for rang, (s, j) in enumerate(q):
                     if s >= ray_deg * 3600:
@@ -12729,7 +13943,8 @@ class Vue(QOpenGLWidget):
 
     def mouseReleaseEvent(self, e):
         self.unsetCursor()
-        if self._press and not self._bouge:
+        appui, self._press = self._press, None                 # oublié d'abord : une erreur plus bas ne laisse pas la souris « appuyée »
+        if appui and not self._bouge:
             q = e.position()
             u = self.deprojette(q.x(), q.y())
             l = self.objets_pres(u, max(9 * self.par_px(), 1 / 3600))
@@ -12737,7 +13952,6 @@ class Vue(QOpenGLWidget):
                 self.choisi.emit(u, l)
             elif e.button() == Qt.RightButton:
                 self.menu.emit(e.globalPosition().toPoint(), u, l)
-        self._press = None
 
     def mouseDoubleClickEvent(self, e):
         self.centre_sur(self.deprojette(e.position().x(), e.position().y()), max(self.champ / 3, self.CHAMP_MIN))
@@ -12775,9 +13989,17 @@ class Reglages:
         self.d = dict(self.DEFAUT)
         try:
             with open(self.f, encoding="utf-8") as f:
-                self.d.update(json.load(f))
-        except (OSError, ValueError):
+                d = json.load(f)
+            if not isinstance(d, dict):
+                raise ValueError("réglages illisibles")
+            self.d.update({k: v for k, v in d.items() if self._plausible(k, v)})
+        except FileNotFoundError:
             pass
+        except (OSError, ValueError):                          # fichier abîmé : mis de côté, pour pouvoir le réparer à la main
+            try:
+                os.replace(self.f, self.f + ".abime")
+            except OSError:
+                pass
         self.stations = {}
         try:
             import mpc_obscodes
@@ -12791,6 +14013,16 @@ class Reglages:
         self.horizon = None
         self.maj_site()
         self.maj_horizon()
+
+    @classmethod
+    def _plausible(cls, k, v):
+        """écarte une valeur d'un autre type que celle d'origine : elle empêcherait le programme de s'ouvrir."""
+        o = cls.DEFAUT.get(k)
+        if v is None or isinstance(v, float) and not math.isfinite(v):
+            return False
+        if isinstance(o, bool) or o is None:
+            return True
+        return isinstance(v, (int, float) if isinstance(o, float) else type(o))
 
     def get(self, k, d=None):
         return self.d.get(k, d)
@@ -12809,22 +14041,27 @@ class Reglages:
 
     def maj_site(self):
         c = self.d.get("station")
+        self.site = self.stations.get(c) or self.stations["K19"]
         if c == "LIBRE" and self.d.get("libre"):
             l = self.d["libre"]
-            self.site = Site("LIBRE", l.get("nom", "Lieu libre"), l["lon"], lat=l["lat"], alt=l["alt"])
-        else:
-            self.site = self.stations.get(c) or self.stations["K19"]
+            try:
+                self.site = Site("LIBRE", l.get("nom", "Lieu libre"), l["lon"], lat=l["lat"], alt=l["alt"])
+            except (KeyError, TypeError, AttributeError):      # lieu incomplet dans le fichier de réglages
+                traceback.print_exc()
 
     def maj_horizon(self):
         self.horizon = None
         f = self.d.get("fic_horizon")
-        if f and os.path.exists(f):
+        if f and os.path.isfile(f):
             p = []
-            with open(f, encoding="utf-8", errors="replace") as g:
-                for l in g:
-                    m = re.match(r"\s*(-?[\d.]+)[\s,;]+(-?[\d.]+)", l)
-                    if m:
-                        p.append((float(m[1]) % 360 if float(m[1]) != 360 else 360.0, float(m[2])))
+            try:
+                with open(f, encoding="utf-8", errors="replace") as g:
+                    for l in g:
+                        m = re.match(r"\s*(-?\d+(?:\.\d*)?|-?\.\d+)[\s,;]+(-?\d+(?:\.\d*)?|-?\.\d+)(?![\d.])", l)
+                        if m:
+                            p.append((float(m[1]) % 360 if float(m[1]) != 360 else 360.0, float(m[2])))
+            except OSError:
+                traceback.print_exc()
             if len(p) > 1:
                 p = np.array(sorted(p))
                 self.horizon = np.concatenate([[[p[-1, 0] - 360, p[-1, 1]]], p, [[p[0, 0] + 360, p[0, 1]]]])
@@ -12846,6 +14083,7 @@ class Tache(QObject):
     fini = Signal(object)
     rate = Signal(str)
     prog = Signal(str, float)
+    libre = Signal()
     vivantes = set()
 
     def __init__(self, f, fini=None, rate=None, prog=None):
@@ -12857,6 +14095,7 @@ class Tache(QObject):
             self.rate.connect(rate)
         if prog:
             self.prog.connect(prog)
+        self.libre.connect(self._oublie)                       # en dernier : après les réponses ci-dessus
         Tache.vivantes.add(self)
         self.f = f
         threading.Thread(target=self._go, daemon=True).start()
@@ -12871,9 +14110,15 @@ class Tache(QObject):
             self.rate.emit(f"Service injoignable : {getattr(e, 'reason', e)}")
         except Exception as e:
             traceback.print_exc()
-            self.rate.emit(f"{type(e).__name__} : {e}" if not isinstance(e, ValueError) else str(e))
+            clair = isinstance(e, ValueError) or type(e) is OSError and e.errno is None        # phrase écrite par le programme
+            self.rate.emit(str(e) if clair else f"{type(e).__name__} : {e}")
         finally:
-            pass
+            self.libre.emit()
+
+    @Slot()
+    def _oublie(self):
+        self.f = None
+        Tache.vivantes.discard(self)
 
 
 STYLE = """
@@ -12898,7 +14143,7 @@ QPushButton#fort:enabled { background: #2f6fd0; border-color: #4d8bea; font-weig
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateTimeEdit, QPlainTextEdit { background: #0a101b; border: 1px solid #2d3f61; border-radius: 4px; padding: 4px; selection-background-color: #2f6fd0; }
 QComboBox QAbstractItemView, QMenu, QListWidget { background: #0f1726; border: 1px solid #2d3f61; selection-background-color: #2f6fd0; }
 QMenu::item { padding: 5px 22px; } QMenu::item:selected { background: #2f6fd0; }
-QTableWidget { background: #0a101b; alternate-background-color: #0e1625; gridline-color: #1b2740; border: 1px solid #22304a; }
+QTableView { background: #0a101b; alternate-background-color: #0e1625; gridline-color: #1b2740; border: 1px solid #22304a; }
 QHeaderView::section { background: #16203200; background-color: #162032; border: 0; border-right: 1px solid #22304a; padding: 5px; font-weight: 600; }
 QTabBar::tab { background: #131b2a; padding: 6px 12px; } QTabBar::tab:selected { background: #22304a; }
 QStatusBar { background: #131b2a; } QStatusBar::item { border: 0; }
@@ -12924,15 +14169,78 @@ def fr(x, n=2):
     return f"{x:.{n}f}".replace(".", ",")
 
 
+CENTRE = Qt.AlignCenter
+TEXTE, ALIGNE, ENCRE = int(Qt.DisplayRole), int(Qt.TextAlignmentRole), int(Qt.ForegroundRole)
+
+
+class TableauEph(QAbstractTableModel):
+    """tableau de l'éphéméride : une case n'est mise en forme que quand elle apparaît à l'écran."""
+    CLES = ("utc", "ra", "de", "mag", "delta", "r", "vit", "pa", "alt", "az", "soleil", "lune")
+
+    def __init__(self, cols):
+        super().__init__()
+        self.cols, self.lignes, self.ecarts, self.ordre, self.sec = cols, [], None, [], False
+        self.pale = QColor("#5a6780")
+
+    def montre(self, lignes, ecarts=None):
+        self.beginResetModel()
+        self.lignes, self.ecarts, self.ordre = lignes, ecarts, list(range(len(lignes)))
+        self.sec = len(lignes) > 1 and (lignes[1]["utc"] - lignes[0]["utc"]) * 86400 < 59
+        self.endResetModel()
+
+    def rowCount(self, p=None):
+        return 0 if p is not None and p.isValid() else len(self.ordre)
+
+    def columnCount(self, p=None):
+        return 0 if p is not None and p.isValid() else len(self.cols)
+
+    def headerData(self, k, sens, role=Qt.DisplayRole):
+        return self.cols[k] if role == Qt.DisplayRole and sens == Qt.Horizontal else None
+
+    def valeur(self, k, j):
+        if j == 12:
+            return self.ecarts[k] if self.ecarts is not None and k < len(self.ecarts) else 0
+        return self.lignes[k].get(self.CLES[j], 99 if j == 3 else 0)
+
+    def texte(self, k, j):
+        x, v = self.lignes[k], self.valeur(k, j)
+        if j == 0:
+            return date_utc(v + .0005 / 86400).strftime("%d/%m/%Y %H:%M" + (":%S" if self.sec else ""))
+        if j == 1:
+            return sexa(v / 15, dec=2)
+        if j == 2:
+            return sexa(v, True, 1, ("°", "′", "″"))
+        if j == 3:
+            return fr(v, 1) if "mag" in x else ""
+        if j == 12:
+            return fr(v, 3) if self.ecarts is not None and k < len(self.ecarts) else ""
+        return fr(v, {4: 6, 5: 4, 6: 2, 7: 0, 11: 0}.get(j, 1))
+
+    def data(self, i, role=TEXTE):
+        if role == TEXTE:
+            return self.texte(self.ordre[i.row()], i.column())
+        if role == ALIGNE:
+            return CENTRE
+        if role == ENCRE and self.lignes[self.ordre[i.row()]]["alt"] < 0:
+            return self.pale
+        return None
+
+    def sort(self, j, sens=Qt.AscendingOrder):
+        if j < 0:
+            return
+        self.layoutAboutToBeChanged.emit()
+        self.ordre.sort(key=lambda k: self.valeur(k, j), reverse=sens == Qt.DescendingOrder)
+        self.layoutChanged.emit()
+
+
 class Case(QTableWidgetItem):
     """cellule triable par sa valeur."""
 
     def __init__(self, texte, val=None, centre=True):
         super().__init__(texte)
         self.val = texte if val is None else val
-        self.setFlags(self.flags() & ~Qt.ItemIsEditable)
         if centre:
-            self.setTextAlignment(Qt.AlignCenter)
+            self.setTextAlignment(CENTRE)
 
     def __lt__(self, o):
         try:
@@ -12947,6 +14255,20 @@ class Case(QTableWidgetItem):
 VITESSES = [("temps réel", 1), ("1 min/s", 60), ("10 min/s", 600), ("1 h/s", 3600), ("6 h/s", 21600), ("1 jour/s", 86400), ("10 jours/s", 864000)]
 PAS_T = [("1 seconde", 1), ("10 secondes", 10), ("1 minute", 60), ("10 minutes", 600), ("1 heure", 3600), ("1 jour", 86400), ("1 jour sidéral", 86164.0905),
          ("30 jours", 2592000), ("1 an", 31557600)]
+
+
+def boite(parent, icone, titre, texte, boutons=QMessageBox.Ok):
+    """boîte de message en texte brut : un nom d'objet ou une erreur venue d'internet n'y est jamais lu comme du HTML."""
+    m = QMessageBox(icone, titre, texte, boutons, parent)
+    m.setTextFormat(Qt.PlainText)
+    m.exec()
+    m.deleteLater()
+    return m.standardButton(m.clickedButton())
+
+
+def sans_accent(t):
+    """nom réduit à ses lettres et ses chiffres, pour la recherche."""
+    return re.sub(r"[^A-Z0-9/+-]", "", unicodedata.normalize("NFD", t.upper()))
 
 
 class Volet(QFrame):
@@ -13027,13 +14349,18 @@ class IconesAstres(QWidget):
             x.clicked.connect(lambda _=0, n=n: va(n))
             l.addWidget(x)
             self.b[n] = x
-        self.images, self.utc, self.fait = {}, None, 0.0
+        self.images, self.utc, self.fait, self.attend = {}, None, 0.0, False
         self.setGeometry(10, 4, 52 * len(self.NOMS), 53)
 
     def suit(self, vue, r):
         """aspect du moment (refait toutes les six heures de la carte) ; pâle quand l'astre est sous l'horizon."""
         t = time.perf_counter()
-        if t - self.fait < .4 or not self.isVisible():
+        if not self.isVisible():
+            return
+        if t - self.fait < .4:                                 # trop tôt : une fois la carte arrêtée, un dernier passage les remettra à jour
+            if not self.attend:
+                self.attend = True
+                QTimer.singleShot(450, lambda: (setattr(self, "attend", False), vue.res is not None and self.suit(vue, vue.res)))
             return
         pla = {q["nom"]: q for q in r["pla"]}
         nuit = vue.rg.get("nuit", False)
@@ -13086,8 +14413,11 @@ class Fenetre(QMainWindow):
         self.sel = None
         self._voeu = None
         self.eph_lignes = []
+        self.neocp_attend = self.trajets_attendent = False
         self.t_neo, self.neo_lit = None, False                 # dernière lecture de la NEOCP ; lecture en cours
         self.trajets = {}                                      # clic droit : trajets sur deux heures
+        self.nets, self.scout, self.en_cours = {}, {}, set()   # noms préparés pour la recherche ; NEOCP déjà lue ; téléchargements
+        self.t_fiche = self.t_av = 0.0
         self.vue = Vue(rg)
         self.vue.ra = float((280.46062 + 360.98564737 * self.utc + rg.site.lon) % 360)      # plein sud, à 40° de hauteur
         self.vue.de = float(max(-89.9, rg.site.lat - 50))
@@ -13123,6 +14453,7 @@ class Fenetre(QMainWindow):
         self.vue.menu.connect(self._menu)
         self.vue.survol.connect(self._survol)
         self.vue.bouge.connect(self._bouge)
+        self.vue.manque.connect(self._manque)
         self.etat_monture.connect(self._sur_monture)
         # moteur dans son fil
         self.fil = QThread()
@@ -13162,6 +14493,12 @@ class Fenetre(QMainWindow):
             self.showMaximized()
         else:
             self.showNormal()
+
+    def _ouvre(self, d):
+        """ouvre un dialogue, puis le libère : sinon chacun resterait en mémoire jusqu'à la fermeture du programme."""
+        ok = d.exec()
+        d.deleteLater()
+        return bool(ok)
 
     def _memorise(self):
         """garde sur le disque les réglages, le zoom, la vue et la fenêtre. Appelée toutes les 3 s et à la
@@ -13496,12 +14833,18 @@ class Fenetre(QMainWindow):
         self.v_d = Volet("d", w, 316)
 
     # -- panneau du bas ---------------------------------------------------------------------------------
-    def _table(self, cols):
-        t = QTableWidget(0, len(cols))
-        t.setHorizontalHeaderLabels(cols)
+    def _table(self, cols, modele=None):
+        if modele is None:
+            t = QTableWidget(0, len(cols))
+            t.setHorizontalHeaderLabels(cols)
+        else:
+            t = QTableView()
+            t.setModel(modele)
+            t.horizontalHeader().setResizeContentsPrecision(30)          # largeurs d'après trente lignes au plus
+        t.setEditTriggers(QTableView.NoEditTriggers)
         t.setAlternatingRowColors(True)
         t.verticalHeader().hide()
-        t.setSelectionBehavior(QTableWidget.SelectRows)
+        t.setSelectionBehavior(QTableView.SelectRows)
         t.setSortingEnabled(True)
         t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         t.horizontalHeader().setStretchLastSection(True)
@@ -13564,8 +14907,10 @@ class Fenetre(QMainWindow):
             x.clicked.connect(lambda _=0, f=f: f())
             h.addWidget(x)
         v.addLayout(h)
-        self.t_eph = self._table(self.COL_EPH)
-        self.t_eph.cellDoubleClicked.connect(self._eph_double)
+        self.m_eph = TableauEph(self.COL_EPH)
+        self.t_eph = self._table(self.COL_EPH, self.m_eph)
+        self.t_eph.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)      # largeurs calculées une fois, au remplissage
+        self.t_eph.doubleClicked.connect(self._eph_double)
         v.addWidget(self.t_eph)
         self.onglets.addTab(w, "Éphéméride")
         w = QWidget()
@@ -13634,9 +14979,11 @@ class Fenetre(QMainWindow):
     def _statut(self):
         s = self.statusBar()
         self.l_pos = QLabel("")
+        self.l_pos.setTextFormat(Qt.PlainText)
         self.l_pos.setMinimumWidth(430)
         s.addWidget(self.l_pos)
         self.l_msg = QLabel("")
+        self.l_msg.setTextFormat(Qt.PlainText)                 # peut contenir la réponse d'un serveur
         s.addWidget(self.l_msg, 1)
         self.p_bar = QProgressBar()
         self.p_bar.setMaximumWidth(150)
@@ -13666,12 +15013,15 @@ class Fenetre(QMainWindow):
             return e, g, c
 
         def fini(r):
+            if d != self.rg.get("astap"):                      # dossier changé entre-temps
+                return
             self.vue.met_etoiles(r[0], r[1])
             if r[2]:
                 self.vue.met_cielprofond(*r[2])
             self._message(f"Étoiles : base ASTAP {r[0].base.upper()}")
         self.t_et = Tache(f, fini, lambda e: self._message(f"Étoiles ASTAP introuvables ({e}). Indique le dossier dans Réglages."))
-        self.vue.gal = Galaxies(self.rg.dossier)
+        if self.vue.gal is None:
+            self.vue.gal = Galaxies(self.rg.dossier)
         self._gaia()
 
     def _gaia(self):
@@ -13679,6 +15029,8 @@ class Fenetre(QMainWindow):
         d = self.rg.get("gaia")
 
         def fini(g):
+            if d != self.rg.get("gaia"):
+                return
             self.vue.met_gaia(g)
             self.c_et.setItemText(1, "Gaia (GRAPPA3E)")
 
@@ -13715,10 +15067,17 @@ class Fenetre(QMainWindow):
     def _demande(self):
         self.occupe = True
         self.t_dem = time.perf_counter()
-        self.mot.demande(self.utc)
+        self.mot.demande(self.utc, self.vue.zone())
 
     def _relance(self):
-        self.mot.demande(self.utc)
+        self.mot.demande(self.utc, self.vue.zone())
+
+    def _manque(self):
+        """la carte montre une partie du ciel pas encore calculée."""
+        if not self.occupe:
+            if self.direct:
+                self.utc = self.maintenant()
+            self._demande()
 
     def _date_affiche(self):
         self.date.blockSignals(True)
@@ -13763,10 +15122,14 @@ class Fenetre(QMainWindow):
         self.sens = 0 if m == s else s
         self.b_ar.setChecked(self.sens < 0)
         self.b_av.setChecked(self.sens > 0)
+        if not self.sens:                                      # arrêt : la carte, la fiche et la date s'arrêtent au même instant
+            self._demande()
 
     # -- résultats du moteur ----------------------------------------------------------------------------
     def _resultat(self, r):
         self.occupe = False
+        if self.sens and time.perf_counter() - self.t_dem > .012:
+            self._tic()                                        # animation : l'image suivante se calcule pendant que celle-ci se dessine
         if not self.direct and not self.sens and abs(r["utc"] - self.utc) > 1e-6:
             return
         if not self.date.hasFocus() or self.direct or self.sens:
@@ -13789,15 +15152,28 @@ class Fenetre(QMainWindow):
                                (f"\nCarte graphique d'affichage : {getattr(self.vue, 'carte', '?')}") +
                                (f"\nCUDA inactif : {self.mot.calc.raison}" if self.mot.calc.raison else ""))
         if r.get("info") and self.sel is not None and r["info"]["cible"] is self.sel:
-            self._montre(r["info"])
-        if self.neocp and "nuages_vis" in r and time.perf_counter() - getattr(self, "t_maj_neocp", 0) > (1.0 if self.sens else 0.15):
-            if self._maj_neocp():
-                self._relance()                                # la liste des candidats cachés a changé
+            if not self.sens or time.perf_counter() - self.t_fiche > .1:       # dix fois par seconde suffisent pour lire des chiffres
+                self.t_fiche = time.perf_counter()
+                self._montre(r["info"])
+        if self.neocp and "nuages_vis" in r:
+            self._suit_neocp()
+
+    def _suit_neocp(self):
+        """tient le tableau NEOCP à jour, sans le refaire à chaque image."""
+        reste = getattr(self, "t_maj_neocp", 0) + (1.0 if self.sens else 0.15) - time.perf_counter()
+        if reste > 0:
+            if not self.neocp_attend:
+                self.neocp_attend = True
+                QTimer.singleShot(int(reste * 1000) + 10, lambda: (setattr(self, "neocp_attend", False), self._suit_neocp()))
+        elif self._maj_neocp():
+            self._relance()                                    # la liste des candidats cachés a changé
 
     # -- positions des satellites des planètes (JPL Horizons) ------------------------------------------
     def _suit_lunes(self, r):
         """télécharge en arrière-plan ce qui manque autour de la date affichée."""
         if self.t_lunes or not self.rg.get("c_satn", True) or time.perf_counter() < self.lunes_pas_avant:
+            return
+        if self.sens and self.c_vit.currentData() >= 86400:    # les mois défilent : ce serait des dizaines de demandes au JPL pour rien
             return
         T, avance = r["rep"].tdb, False
         if not self.mot.lunes.manquants(T):                    # date affichée couverte : on prend de l'avance sur aujourd'hui
@@ -13849,17 +15225,13 @@ class Fenetre(QMainWindow):
                 self._message("Calcul sans CUDA (plus lent) : " + m.calc.raison)
                 QTimer.singleShot(1500, self._cuda_absent)
         elif q == "mpcorb":
-            self._efface_trajets(genre="ast")                  # les numéros d'ordre ont changé
+            self._catalogue_change("ast")
             self._vide_champs()
-            self.vue.mp = m.mp
-            self.vue.met_classes(m.mp.cl.astype('f4'))
         elif q == "cometes":
-            self._efface_trajets(genre="com")
+            self._catalogue_change("com")
             self._vide_champs()
-            self.vue.noms_com = m.com.noms
         elif q == "tle":
-            self._efface_trajets(genre="sat")
-            self.vue.noms_sat = m.sat.noms
+            self._catalogue_change("sat")
         l = []
         if m.mp.N:
             l.append(f"{grand_nombre(m.mp.N)} astéroïdes")
@@ -13872,11 +15244,38 @@ class Fenetre(QMainWindow):
         self.l_nb.setText("  ".join(l))
         self._relance()
 
+    def _catalogue_change(self, genre):
+        """les numéros d'ordre ont changé : oublie ce qui s'y rapporte."""
+        self._efface_trajets(genre=genre)
+        for k in range(self.liste.count() - 1, -1, -1):
+            if self.liste.item(k).data(Qt.UserRole).genre == genre:
+                self.liste.takeItem(k)
+        if self.sel is not None and self.sel.genre == genre and self.sel.idx is None:
+            nom = self.sel.nom
+            self._oublie_choix()
+            self._message(f"{nom} n'est plus dans le nouveau catalogue")
+
+    def _oublie_choix(self):
+        """plus aucun objet choisi."""
+        self.sel = self.mot.sel = self.vue.sel = self._voeu = None
+        self.vue.piste = self.vue.fiche = None
+        for b in self.bo.values():
+            b.setEnabled(False)
+        self.b_ann.hide()
+        self.l_obj.setText("Clique sur un objet de la carte.")
+        self.vue.update()
+
     def _etat_cuda(self):
         """explique l'état du calcul, avec un texte à copier en cas de panne."""
         c = getattr(self.mot, "calc", None)
         if c is None:
             return self._message("Le moteur de calcul démarre encore")
+        if c.gpu:
+            return self._dit_cuda(c, None, {})
+        self._message("Recherche de la carte NVIDIA…")         # l'outil de NVIDIA met parfois plusieurs secondes à répondre
+        Tache(lambda t: (_pilote(), _paquets_cuda()), lambda x: (self._message("", 0), self._dit_cuda(c, *x)), self._message)
+
+    def _dit_cuda(self, c, p, paquets):
         ms = (self.vue.res or {}).get("ms")
         t = [f"Calcul : {'CUDA' if c.gpu else 'processeur'}", f"Carte de calcul : {c.nom}", f"Carte d'affichage : {getattr(self.vue, 'carte', '?')}",
              f"Python {sys.version.split()[0]}, NumPy {np.__version__}"]
@@ -13885,10 +15284,10 @@ class Fenetre(QMainWindow):
         if c.raison:
             t.append(f"Raison : {c.raison}")
         if not c.gpu:
-            p = _pilote()
             t.append("Pilote NVIDIA : " + (f"{p['carte']}, {p['pilote']}, CUDA {p['cuda'][0]}.{p['cuda'][1]}" if p else "aucune réponse"))
-            t.append("Paquets : " + (", ".join(f"{k} {v}" for k, v in sorted(_paquets_cuda().items())) or "aucun paquet CuPy"))
+            t.append("Paquets : " + (", ".join(f"{k} {v}" for k, v in sorted(paquets.items())) or "aucun paquet CuPy"))
         m = QMessageBox(QMessageBox.Information, "Calcul", "\n".join(t), QMessageBox.NoButton, self)
+        m.setTextFormat(Qt.PlainText)
         if c.detail:
             m.setDetailedText(c.detail)
         r = None
@@ -13900,7 +15299,7 @@ class Fenetre(QMainWindow):
             m.setCheckBox(x)
         b = m.addButton("Copier", QMessageBox.ActionRole)
         m.addButton("Fermer", QMessageBox.RejectRole)
-        m.exec()
+        self._ouvre(m)
         if m.clickedButton() is b:
             QApplication.clipboard().setText("\n".join(t) + "\n\n" + c.detail)
         elif r is not None and m.clickedButton() is r:
@@ -13920,11 +15319,16 @@ class Fenetre(QMainWindow):
 
     def _cuda_absent(self):
         """au démarrage : une carte NVIDIA est là mais ne calcule pas, on le dit clairement."""
-        if not self.rg.get("cuda_muet") and not self.rg.get("forcer_cpu") and _pilote():
-            self._etat_cuda()
+        c = self.mot.calc
+        if not self.rg.get("cuda_muet") and not self.rg.get("forcer_cpu"):
+            Tache(lambda t: (_pilote(), _paquets_cuda()), lambda x: self._dit_cuda(c, *x) if x[0] else None)
 
     def _avance(self, t, p):
         if t:
+            u = time.perf_counter()
+            if u - self.t_av < .06:                            # une barre qui avance quinze fois par seconde suffit
+                return
+            self.t_av = u
             self.p_bar.show()
             self.p_bar.setValue(int(100 * p))
             self.l_msg.setText(t)
@@ -13934,6 +15338,8 @@ class Fenetre(QMainWindow):
 
     def _erreur(self, t):
         self.occupe = False
+        if self.sens:                                          # sinon la même erreur reviendrait à chaque image
+            self._fige()
         self.p_bar.hide()
         self._message(t, 15000)
 
@@ -13958,9 +15364,20 @@ class Fenetre(QMainWindow):
         if c is None:
             return
         self._voeu = None                                      # un choix annule le recentrage en attente
-        self.sel = c
-        self.mot.sel = c
-        self.vue.sel = c
+        neo = False
+        with self.mot.verrou:                                  # le catalogue ne peut pas changer entre la vérification et le choix
+            m = self.mot
+            if c.genre == "ast":                               # le rang vient peut-être d'un catalogue remplacé depuis
+                if c.idx is None or c.idx >= m.mp.N or m.mp.nom_de(c.idx) != c.nom:
+                    c.idx = m.mp.indice(c.nom) if m.mp.N else None
+                neo = c.idx is not None and m.mp.cl[c.idx] == CL_NEO
+            elif c.genre in ("com", "sat"):
+                l = m.com.noms if c.genre == "com" else m.sat.noms
+                if c.idx is None or c.idx >= len(l) or l[c.idx] != c.nom:
+                    c.idx = l.index(c.nom) if c.nom in l else None
+            if c.genre in ("ast", "com", "sat") and c.idx is None:
+                return self._message(f"{c.nom} n'est plus dans le catalogue")
+            self.sel = m.sel = self.vue.sel = c
         self.vue.piste = None
         for k, b in self.bo.items():
             b.setEnabled(True)
@@ -13978,7 +15395,7 @@ class Fenetre(QMainWindow):
         self.l_obj.setText(f"<b style='font-size:16px'>{html.escape(c.nom)}</b>")
         self._relance()
         self.vue.update()
-        if c.genre == "ast" and self.mot.mp.cl[c.idx] == CL_NEO and self.rg.get("jpl_auto", True) and c.nom not in self.mot.affines:
+        if neo and self.rg.get("jpl_auto", True) and c.nom not in self.mot.affines:
             self._affine(silence=True)
 
     def _montre(self, i):
@@ -13990,7 +15407,7 @@ class Fenetre(QMainWindow):
              "satn": "Satellite " + DE_PLANETE.get(i.get("ip"), "naturel"),
              "cand": "Mon candidat"}.get(c.genre, (lambda x: x[:1].upper() + x[1:])(c.donnees.get("type", "Direction du ciel")))
         if c.genre == "ast":
-            t = NOMS_CLASSES[self.mot.mp.cl[c.idx]]
+            t = NOMS_CLASSES[i["classe"]]
             t = t[0].upper() + t[1:]
         L.append(("AD (J2000)", sexa(i["ra"] / 15, dec=3)))
         L.append(("Déc (J2000)", sexa(i["de"], True, 2, ("°", "′", "″"))))
@@ -14132,6 +15549,7 @@ class Fenetre(QMainWindow):
         a.setEnabled(self.monture is not None)
         m.addAction("Copier les coordonnées", lambda: QApplication.clipboard().setText(f"{sexa(ra / 15, dec=2, sep=(' ', ' ', ''))} {sexa(de, True, 1, (' ', ' ', ''))}"))
         m.exec(pos)
+        m.deleteLater()
 
     def _centrer(self):
         self._lache_nina()
@@ -14178,10 +15596,15 @@ class Fenetre(QMainWindow):
             if self.vue.telescope:
                 self.vue.centre_sur(self.vue.telescope["vec"])
             return
-        a = alpaca_de_nina()
+        # la réponse de NINA peut tarder : demandée sans bloquer la carte
+        Tache(lambda t: (alpaca_de_nina(), pilote_monture_de_nina()), lambda x: self._suit_nina(*x), lambda e: self._suit_nina(None, None))
+
+    def _suit_nina(self, a, pid):
+        if not self.b_pos.isChecked() or self.monture is not None:                  # bouton relâché, ou monture connectée entre-temps
+            return
         if a is not None:
             return self._connecte_monture(lambda: a)
-        pid = pilote_monture_de_nina() or self.rg.get("monture")
+        pid = pid or self.rg.get("monture")
         if not pid:
             self.b_pos.setChecked(False)
             return self._message("Position de NINA inconnue : choisis ta monture dans « Monture et NINA » (volet de gauche) "
@@ -14252,8 +15675,7 @@ class Fenetre(QMainWindow):
             ra = (float(m[1]) + float(m[2]) / 60 + float(m[3] or 0) / 3600) * 15
             de = (float(m[4].lstrip("+-")) + float(m[5]) / 60 + float(m[6] or 0) / 3600) * (-1 if m[4][0] == "-" else 1)
             return self._choisit(Cible("fixe", "Point " + q, None, radec_vec(ra, de), {"type": "point du ciel"}), True)
-        l, Q, mo = [], q.upper(), self.mot
-        net = lambda s: re.sub(r"[^A-Z0-9/+-]", "", unicodedata.normalize("NFD", s.upper()))
+        l, Q, mo, net = [], q.upper(), self.mot, sans_accent
         nq = net(Q)
         for n in NOMS_CORPS:
             if net(n) == nq and n != "Terre":
@@ -14269,21 +15691,22 @@ class Fenetre(QMainWindow):
                 n = mo.mp.nom_de(i)
                 n2 = net(re.sub(r"^\(\d+\) *", "", n))
                 l.append((1 if n2 == nq or n.startswith(f"({Q.strip('()')})") else 5, n, Cible("ast", n, int(i))))
-        for i, n in enumerate(mo.com.noms):
-            if nq in net(n):
+        for i, (n, s) in enumerate(zip(mo.com.noms, self._nets("com", mo.com.noms))):
+            if nq in s:
                 l.append((2 if net(n.split("(")[0].split("/")[0]) == nq or net(n.split("(")[0]) == nq else 4, n, Cible("com", n, i)))
-        for i, n in enumerate(mo.sat.noms):
-            if len(nq) > 2 and (nq in net(n) or nq == str(mo.sat.norad[i])):
-                l.append((3 if net(n).startswith(nq) else 6, n, Cible("sat", n, i)))
-            if len(l) > 400:
-                break
+        if len(nq) > 2:
+            num = int(nq) if nq.isdigit() else -1
+            for i, (n, s) in enumerate(zip(mo.sat.noms, self._nets("sat", mo.sat.noms))):
+                if nq in s or num == mo.sat.norad[i]:
+                    l.append((3 if s.startswith(nq) else 6, n, Cible("sat", n, i)))
+                    if len(l) > 400:
+                        break
         if self.vue.cp is not None:
             noms, u, v, gal, _ = self.vue.cp
-            for i, n in enumerate(noms):
-                p = [net(x) for x in n.split("/")]
-                if nq in p:
-                    ty = "étoile" if not v[i, 2] > 0 else "galaxie" if gal[i] else "ciel profond"
-                    l.append((0, n.replace("/", ", "), Cible("fixe", n.split("/")[0], None, u[i], {"type": ty, "noms": n, "taille": v[i, 2:5]})))
+            for i in self._nets("cp", noms).get(nq, ()):
+                n = noms[i]
+                ty = "étoile" if not v[i, 2] > 0 else "galaxie" if gal[i] else "ciel profond"
+                l.append((0, n.replace("/", ", "), Cible("fixe", n.split("/")[0], None, u[i], {"type": ty, "noms": n, "taille": v[i, 2:5]})))
         l.sort(key=lambda x: (x[0], len(x[1])))
         if not l:
             return self._message(f"« {q} » introuvable dans les catalogues chargés")
@@ -14295,6 +15718,20 @@ class Fenetre(QMainWindow):
         self.l_liste.setText("Résultats de la recherche" if len(l) > 1 else "")
         g = l[0][2].genre
         self._choisit(l[0][2], True, None if g in ("pla", "neocp", "cand") else min(self.vue.champ, .3 if g == "satn" else 12))
+
+    def _nets(self, cle, noms):
+        """noms d'un catalogue préparés pour la recherche, gardés d'une fois à l'autre. Ciel profond : nom -> rangs."""
+        c = self.nets.get(cle)
+        if c is None or c[0] is not noms:
+            if cle == "cp":
+                d = {}
+                for i, n in enumerate(noms):
+                    for x in {sans_accent(x) for x in n.split("/")}:
+                        d.setdefault(x, []).append(i)
+            else:
+                d = [sans_accent(n) for n in noms]
+            c = self.nets[cle] = (noms, d)
+        return c[1]
 
     # -- icônes des planètes --------------------------------------------------------------------------------------
     def _va_astre(self, nom):
@@ -14440,9 +15877,12 @@ class Fenetre(QMainWindow):
             c = d["c"]
             if c.genre in ("neocp", "cand") and c.nom not in self.mot.nuages:
                 self._efface_trajets(c.cle())
-            elif not d["calc"] and time.perf_counter() - d["quand"] > .3 and (
-                    not d["t"][0] <= self.utc <= d["t"][-1] - 2 / 24 + 1e-6 or self._source_trajet(c) is not d["source"]):
-                self._calcule_trajet(d)
+            elif not d["calc"] and (not d["t"][0] <= self.utc <= d["t"][-1] - 2 / 24 + 1e-6 or self._source_trajet(c) is not d["source"]):
+                if time.perf_counter() - d["quand"] > .3:
+                    self._calcule_trajet(d)
+                elif not self.trajets_attendent:
+                    self.trajets_attendent = True
+                    QTimer.singleShot(320, lambda: (setattr(self, "trajets_attendent", False), self._suit_trajets()))
 
     # -- trajectoires et éphémérides ------------------------------------------------------------------------
     def _trajet_nuit(self):
@@ -14515,32 +15955,17 @@ class Fenetre(QMainWindow):
         def fini(l):
             self.eph_lignes, self.eph_cible = l, c
             o = self.mot.orbite_de(c) if c.genre not in ("sat", "pla") else None
-            self.l_eph.setText(f"<b>{html.escape(c.nom)}</b> vu de {self.rg.site.code}" + (f", orbite {o.source}" if o is not None else ""))
+            self.l_eph.setText(f"<b>{html.escape(c.nom)}</b> vu de {self.rg.site.code}" + (f", orbite {html.escape(o.source)}" if o is not None else ""))
             self._remplit_eph()
-        Tache(f, fini, lambda e: self.l_eph.setText(e))
+        Tache(f, fini, lambda e: self.l_eph.setText(html.escape(e)))
 
     def _remplit_eph(self, ecarts=None):
-        t, l = self.t_eph, self.eph_lignes
-        t.setSortingEnabled(False)
-        t.setRowCount(len(l))
-        sec = len(l) > 1 and (l[1]["utc"] - l[0]["utc"]) * 86400 < 59
-        for k, x in enumerate(l):
-            d = date_utc(x["utc"] + .0005 / 86400)
-            val = [(d.strftime("%d/%m/%Y %H:%M" + (":%S" if sec else "")), x["utc"]), (sexa(x["ra"] / 15, dec=2), x["ra"]), (sexa(x["de"], True, 1, ("°", "′", "″")), x["de"]),
-                   (fr(x["mag"], 1), x["mag"]) if "mag" in x else ("", 99), (f"{x['delta']:.6f}".replace(".", ","), x["delta"]), (fr(x["r"], 4), x["r"]),
-                   (fr(x.get("vit", 0), 2), x.get("vit", 0)), (f"{x.get('pa', 0):.0f}", x.get("pa", 0)), (fr(x["alt"], 1), x["alt"]), (fr(x["az"], 1), x["az"]),
-                   (fr(x["soleil"], 1), x["soleil"]), (f"{x['lune']:.0f}", x["lune"]), ("", 0) if ecarts is None or k >= len(ecarts) else (fr(ecarts[k], 3), ecarts[k])]
-            for j, (s, v) in enumerate(val):
-                it = Case(s, v)
-                if x["alt"] < 0:
-                    it.setForeground(QColor("#5a6780"))
-                it.setData(Qt.UserRole, k)
-                t.setItem(k, j, it)
-        t.setSortingEnabled(True)
-        t.sortItems(0)
+        self.m_eph.montre(self.eph_lignes, ecarts)
+        self.t_eph.sortByColumn(0, Qt.AscendingOrder)
+        self.t_eph.resizeColumnsToContents()
 
-    def _eph_double(self, r, c):
-        k = self.t_eph.item(r, 0).data(Qt.UserRole)
+    def _eph_double(self, i):
+        k = self.m_eph.ordre[i.row()]
         self._fige()
         self.utc = self.eph_lignes[k]["utc"]
         self._centre_apres, self._champ_apres = True, None
@@ -14548,6 +15973,8 @@ class Fenetre(QMainWindow):
 
     def _trace_eph(self):
         if self.eph_lignes:
+            if self.sel is None or self.sel.cle() != self.eph_cible.cle():         # le tableau est celui d'un autre objet
+                self._choisit(self.eph_cible)
             self._piste(self.sel, self.eph_lignes)
 
     def _export(self):
@@ -14557,6 +15984,13 @@ class Fenetre(QMainWindow):
         f, _ = QFileDialog.getSaveFileName(self, "Exporter l'éphéméride", os.path.join(os.path.expanduser("~"), "Desktop", f"ephemeride_{n}.csv"), "CSV (*.csv)")
         if not f:
             return
+        try:
+            self._ecrit_csv(f)
+        except OSError as e:                                   # fichier resté ouvert dans Excel, par exemple
+            return boite(self, QMessageBox.Warning, "Éphéméride", f"Enregistrement impossible : {e}")
+        self._message("Éphéméride enregistrée : " + f)
+
+    def _ecrit_csv(self, f):
         with open(f, "w", encoding="utf-8-sig", newline="") as g:
             w = csv.writer(g, delimiter=";")
             w.writerow(["Date TU", "AD deg", "Dec deg", "AD", "Dec", "Mag", "Delta au", "r au", "arcsec/min", "Angle", "Hauteur", "Azimut", "Soleil", "Lune"])
@@ -14564,7 +15998,6 @@ class Fenetre(QMainWindow):
                 w.writerow([date_utc(x["utc"]).strftime("%Y-%m-%d %H:%M:%S"), f"{x['ra']:.7f}", f"{x['de']:.7f}", sexa(x["ra"] / 15, dec=3), sexa(x["de"], True, 2, (":", ":", "")),
                             f"{x.get('mag', float('nan')):.2f}", f"{x['delta']:.9f}", f"{x['r']:.7f}", f"{x.get('vit', 0):.4f}", f"{x.get('pa', 0):.1f}", f"{x['alt']:.2f}",
                             f"{x['az']:.2f}", f"{x['soleil']:.2f}", f"{x['lune']:.1f}"])
-        self._message("Éphéméride enregistrée : " + f)
 
     @staticmethod
     def commande_horizons(c):
@@ -14582,7 +16015,8 @@ class Fenetre(QMainWindow):
         return None
 
     def _horizons(self):
-        l = self.eph_lignes[:40]
+        tout = self.eph_lignes
+        l = tout[:40]
         if not l:
             return self._message("Calcule d'abord une éphéméride")
         c = self.eph_cible
@@ -14596,6 +16030,10 @@ class Fenetre(QMainWindow):
             return [float(ecart_sec(x["vec"], radec_vec(a, d))) for x, (a, d, _) in zip(l, h)]
 
         def fini(e):
+            if self.eph_lignes is not tout:                    # une autre éphéméride a été calculée entre-temps
+                return
+            if len(e) < len(l):
+                return self._message("Réponse incomplète de JPL Horizons, recommence")
             self._remplit_eph(e)
             self._message(f"Écart avec JPL Horizons : {fr(float(np.median(e)), 3)}″ en médiane, {fr(max(e), 3)}″ au plus. Avec une orbite MPC, "
                           "l'écart contient aussi la différence entre les deux orbites.", 20000)
@@ -14614,7 +16052,6 @@ class Fenetre(QMainWindow):
 
         def f(t):
             o = sbdb_orbite(nom, self.mot.eph)
-            o.idx = c.idx if c.genre == "ast" else None
             o.nom = c.nom
             if not self.mot.table.couvre(o.ep, o.ep):
                 raise ValueError("orbite JPL trop ancienne pour la table des planètes, orbite du MPC conservée")
@@ -14631,7 +16068,7 @@ class Fenetre(QMainWindow):
             return o
 
         def fini(o):
-            self.mot.affines[c.nom] = o
+            self.mot.met_affine(c.nom, o, c.genre == "ast")
             if not silence:
                 self._message(f"{c.nom} : orbite {o.source} chargée")
             self._relance()
@@ -14673,11 +16110,18 @@ class Fenetre(QMainWindow):
             l = scout_liste()
             res = []
             for k, x in enumerate(l):
-                t.prog.emit(f"NEOCP : {x['objectName']}", k / len(l))
-                try:
-                    res.append((x, scout_orbites(x["objectName"], self.mot.eph)))
-                except Exception as e:
-                    res.append((x, None))
+                n, v = x["objectName"], (x.get("lastRun"), x.get("nObs"))
+                o = self.scout.get(n)
+                if o is None or o[0] != v or not v[0]:         # le JPL n'a rien recalculé depuis la dernière lecture : inutile de redemander
+                    t.prog.emit(f"NEOCP : {n}", k / len(l))
+                    try:
+                        o = (v, scout_orbites(n, self.mot.eph))
+                    except Exception:                          # sans orbite, l'objet reste dans le tableau
+                        o = ((None, None), None)
+                self.scout[n] = o
+                res.append((x, o[1]))
+            for n in set(self.scout) - {x["objectName"] for x in l}:
+                del self.scout[n]
             return res
 
         def nb(x):
@@ -14694,21 +16138,28 @@ class Fenetre(QMainWindow):
         def fini(l):
             self.neo_lit, self.t_neo = False, time.time()
             self._avance("", 1)
-            for n in [n for n, x in self.mot.nuages.items() if x["type"] == "neocp"]:
-                self.mot.nuages.pop(n)
-            self.neocp = {}
+            self.neocp, neufs = {}, {}
             for x, o in l:
                 n = x["objectName"]
                 d = dict(score=nb(x.get("neoScore")), nobs=nb(x.get("nObs")), vit=nb(x.get("rate")), arc=nb(x.get("arc")), H=nb(x.get("H")), ld=nb(x.get("caDist")),
                          jpl=x.get("lastRun") or "", V=nb(x.get("Vmag")), vu=None, code="")
                 if o is not None:
-                    self.mot.nuages[n] = dict(type="neocp", source="NEOCP, JPL Scout", r=o["r"], v=o["v"], ep=o["ep"], H=o["H"])
+                    neufs[n] = dict(type="neocp", source="NEOCP, JPL Scout", r=o["r"], v=o["v"], ep=o["ep"], H=o["H"])
                     if o["obs"]:
                         d["vu"], d["code"], d["nobs"] = o["obs"][-1][0], o["obs"][-1][1], float(len(o["obs"]))
                 self.neocp[n] = d
+            self.mot.met_nuages(neufs, [n for n, x in self.mot.nuages.items() if x["type"] == "neocp"])
+            self._candidat_parti()
             self._table_neocp()
             self._relance()
         Tache(f, fini, rate, self._avance)
+
+    def _candidat_parti(self):
+        """le candidat choisi a été confirmé, retiré ou effacé : il n'a plus d'orbite, on l'oublie."""
+        if self.sel is not None and self.sel.genre in ("neocp", "cand") and self.sel.nom not in self.mot.nuages:
+            nom = self.sel.nom
+            self._oublie_choix()
+            self._message(f"{nom} n'est plus dans la liste des candidats")
 
     def _table_neocp(self):
         """remplit le tableau, puis applique les filtres."""
@@ -14755,7 +16206,7 @@ class Fenetre(QMainWindow):
                     it.setText(s)
                 it.val = v
             if d["vu"] is not None:
-                t.item(r, 4).setToolTip(f"Dernière observation : {date_utc(d['vu']):%d/%m/%Y %H:%M} TU, station {d['code']}")
+                t.item(r, 4).setToolTip(f"Dernière observation : {date_utc(d['vu']):%d/%m/%Y %H:%M} TU, station {html.escape(d['code'])}")
             # un critère inconnu ne garde pas l'objet
             bon = lambda k, x, sup: not actif[k] or (x is not None and x == x and (x >= lim[k] - 1e-9 if sup else x <= lim[k] + 1e-9))
             garde = (bon("f_prob", pc, True) and bon("f_mag", V, False) and bon("f_obs", d["nobs"], True) and bon("f_vu", age, False)
@@ -14821,7 +16272,7 @@ class Fenetre(QMainWindow):
         b.accepted.connect(d.accept)
         b.rejected.connect(d.reject)
         v.addWidget(b)
-        if d.exec():
+        if self._ouvre(d):
             self._ajuste(t.toPlainText())
 
     def _ajuste(self, texte):
@@ -14843,19 +16294,20 @@ class Fenetre(QMainWindow):
 
         def fini(l):
             self._avance("", 1)
-            rates = []
+            rates, neufs = [], {}
             for nom, o, e in l:
                 if o is None:
                     rates.append(f"{nom} : {e}")
                     continue
                 n = len(o.nuage[0]) + 1
-                self.mot.nuages[nom] = dict(type="cand", source="mes mesures", r=np.concatenate([o.r, o.nuage[0]]), v=np.concatenate([o.v, o.nuage[1]]),
-                                            ep=np.full(n, o.ep), H=np.full(n, o.H), nominal=o)
+                neufs[nom] = dict(type="cand", source="mes mesures", r=np.concatenate([o.r, o.nuage[0]]), v=np.concatenate([o.v, o.nuage[1]]),
+                                  ep=np.full(n, o.ep), H=np.full(n, o.H), nominal=o)
                 o.nom = nom
+            self.mot.met_nuages(neufs)
             self._liste_cand()
             self._relance()
             if rates:
-                QMessageBox.warning(self, "Orbites", "Orbite non calculée :\n" + "\n".join(rates))
+                boite(self, QMessageBox.Warning, "Orbites", "Orbite non calculée :\n" + "\n".join(rates))
             ok = [n for n, o, e in l if o is not None]
             if ok:
                 self._voeu = ok[0]
@@ -14879,8 +16331,8 @@ class Fenetre(QMainWindow):
         t.setSortingEnabled(True)
 
     def _retire_cand(self):
-        for r in {i.row() for i in self.t_cand.selectedItems()}:
-            self.mot.nuages.pop(self.t_cand.item(r, 0).text(), None)
+        self.mot.met_nuages(retire={self.t_cand.item(r, 0).text() for r in {i.row() for i in self.t_cand.selectedItems()}})
+        self._candidat_parti()
         self._liste_cand()
         self._relance()
 
@@ -15142,14 +16594,14 @@ class Fenetre(QMainWindow):
             n = {k: x.text().strip() for k, x in ch.items()}
             e = nina_check(n)[1]
             if e:
-                return QMessageBox.warning(d, "Réglages de la séquence", "\n".join(e))
+                return boite(d, QMessageBox.Warning, "Réglages de la séquence", "\n".join(e))
             self.rg.met("p_nina", n)
             self.rg.sauve()
             d.accept()
         b.accepted.connect(ok)
         b.rejected.connect(d.reject)
         v.addWidget(b)
-        return bool(d.exec())
+        return self._ouvre(d)
 
     def _sequence_nina(self):
         q = list(self.vue.champs_nina)
@@ -15157,7 +16609,7 @@ class Fenetre(QMainWindow):
             return self._message("Double-clique d'abord sur les champs à mettre dans la séquence")
         s, e = nina_check(self.rg.get("p_nina"))
         if e:
-            return QMessageBox.warning(self, "Réglages de la séquence", "\n".join(e))
+            return boite(self, QMessageBox.Warning, "Réglages de la séquence", "\n".join(e))
         l = [self.champs["champs"][k] for k in q]
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -15165,14 +16617,14 @@ class Fenetre(QMainWindow):
         finally:
             QApplication.restoreOverrideCursor()
         if p["start"] is None:
-            return QMessageBox.warning(self, "Séquence NINA", f"Le Soleil ne descend pas sous {s['sun']:g}° cette nuit-là : la séquence ne prendrait aucune pose.")
+            return boite(self, QMessageBox.Warning, "Séquence NINA", f"Le Soleil ne descend pas sous {s['sun']:g}° cette nuit-là : la séquence ne prendrait aucune pose.")
         if len(p["never"]) == len(l):
-            return QMessageBox.warning(self, "Séquence NINA", f"Aucun des champs retenus ne dépasse {s['altitude']:g}° pendant la nuit. Baisse l'altitude minimale "
+            return boite(self, QMessageBox.Warning, "Séquence NINA", f"Aucun des champs retenus ne dépasse {s['altitude']:g}° pendant la nuit. Baisse l'altitude minimale "
                                        "dans « Réglages de la séquence », ou choisis d'autres champs.")
         if p["never"]:
             n = ", ".join(str(q[k] + 1) for k in p["never"])
-            if QMessageBox.question(self, "Séquence NINA", f"Ne dépasse pas {s['altitude']:g}° pendant la nuit : champ {n}. NINA le sautera à chaque cycle.\n\n"
-                                    "Enregistrer quand même ?") != QMessageBox.Yes:
+            if boite(self, QMessageBox.Question, "Séquence NINA", f"Ne dépasse pas {s['altitude']:g}° pendant la nuit : champ {n}. NINA le sautera à chaque cycle.\n\n"
+                                    "Enregistrer quand même ?", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
                 return
         # NINA attend l'heure locale du PC, heure d'été comprise
         loc = lambda u: date_utc(u).replace(tzinfo=datetime.timezone.utc).astimezone()
@@ -15188,7 +16640,7 @@ class Fenetre(QMainWindow):
             with open(f, "w", encoding="utf-8", newline="\n") as g:
                 json.dump(nina_sequence(cib, s, hms(p["last_up"]), p["focus"], hms(p["focus_at"])), g, ensure_ascii=False, indent=2)
         except OSError as e:
-            return QMessageBox.warning(self, "Séquence NINA", f"Enregistrement impossible : {e}")
+            return boite(self, QMessageBox.Warning, "Séquence NINA", f"Enregistrement impossible : {e}")
         self.rg.met("p_doss", os.path.dirname(f))
         t = f"Séquence enregistrée. Poses de {loc(p['start']):%H:%M} à {loc(p['last_up'] or p['end']):%H:%M}, heure du PC"
         if p["focus"] is not None:
@@ -15197,14 +16649,17 @@ class Fenetre(QMainWindow):
 
     # -- NINA et monture ---------------------------------------------------------------------------------------------------
     def _serveurs(self):
-        if self.serveurs:
-            self.serveurs.ferme()
-            self.serveurs = None
         s = self.rg.site
         self.cible.site = (s.lat, s.lon, s.alt)
         self.cible.rotation = self.rg.get("rot") if self.rg.get("nina_rot", False) else None
-        if self.rg.get("nina", True):
-            self.serveurs = ServeursNina(self.cible, self.rg.get("nina_reseau", False))
+        voulu = (bool(self.rg.get("nina", True)), bool(self.rg.get("nina_reseau", False)))
+        if voulu != getattr(self, "serveurs_pour", None) or self.serveurs and not any(self.serveurs.etat.values()):
+            if self.serveurs:                                  # rouverts seulement si leurs réglages changent : NINA garde sa liaison
+                self.serveurs.ferme()
+                self.serveurs = None
+            if voulu[0]:
+                self.serveurs = ServeursNina(self.cible, voulu[1])
+            self.serveurs_pour = voulu
         self._etat_nina()
 
     def _etat_nina(self):
@@ -15248,7 +16703,7 @@ class Fenetre(QMainWindow):
         if "message" in e:
             self._message(e["message"], 12000)
         if "erreur" in e:
-            self.l_mont.setText(e["erreur"])
+            self.l_mont.setText(html.escape(e["erreur"]))
             if self.b_pos.isChecked():
                 self._message(e["erreur"], 12000)
             if not e["ok"]:
@@ -15269,14 +16724,13 @@ class Fenetre(QMainWindow):
             self.l_mont.setText(f"{html.escape(e['nom'])}<br><b>{etat}</b><br>{sexa(float(ra) / 15, dec=0)} {sexa(float(de), True, 0, ('°', '′', '″'))}")
             self.vue.update()
 
-    def _pointer(self):
-        c = self.sel
-        if c is None or self.monture is None:
-            return
+    def _vise(self, c):
+        """où est l'objet en ce moment, et les limites de pointage. -> (direction, hauteur, azimut), ou None si c'est refusé."""
         rep = Repere(self.mot.eph, self.rg.site, self.maintenant(), self.rg.get("dut1", 0.0))
         d = self.mot.vecteur(c, rep)                           # position maintenant, pas à l'heure de la carte
         if d is None:
-            return
+            self._message(f"Position de {c.nom} inconnue")
+            return None
         u = d / np.linalg.norm(d)
         h, az = (float(x) for x in rep.altaz(u))
         us = rep.P[SOL] - rep.obs
@@ -15285,10 +16739,21 @@ class Fenetre(QMainWindow):
         hm = self.rg.get("haut_min", 15.0)
         if self.rg.horizon is not None:
             hm = max(hm, float(np.interp(az, self.rg.horizon[:, 0], self.rg.horizon[:, 1])))
-        if h < hm:
-            return QMessageBox.warning(self, "Pointage refusé", f"{c.nom} est à {fr(h, 1)}° de hauteur. La limite est de {fr(hm, 1)}° dans cette direction.")
-        if so < self.rg.get("soleil_min", 30.0) and hs > -10:
-            return QMessageBox.warning(self, "Pointage refusé", f"{c.nom} est à {fr(so, 1)}° du Soleil.")
+        refus = f"{c.nom} est à {fr(h, 1)}° de hauteur. La limite est de {fr(hm, 1)}° dans cette direction." if h < hm else \
+            f"{c.nom} est à {fr(so, 1)}° du Soleil." if so < self.rg.get("soleil_min", 30.0) and hs > -10 else None
+        if refus:
+            boite(self, QMessageBox.Warning, "Pointage refusé", refus)
+            return None
+        return u, h, az
+
+    def _pointer(self):
+        c = self.sel
+        if c is None or self.monture is None:
+            return
+        q = self._vise(c)
+        if q is None:
+            return
+        u, h, az = q
         ra, de, _ = vec_radec(u)
         t = (f"Pointer la monture sur {c.nom} ?\n\nPosition à cet instant : {sexa(float(ra) / 15, dec=1)}  {sexa(float(de), True, 0, ('°', '′', '″'))}\n"
              f"Hauteur {fr(h, 1)}°, azimut {fr(az, 0)}°")
@@ -15296,11 +16761,14 @@ class Fenetre(QMainWindow):
             t += "\n\nLa carte affiche une autre heure. C'est bien la position actuelle qui sera pointée."
         t += "\n\nVérifie qu'aucune séquence NINA n'est en cours."
         m = QMessageBox(QMessageBox.Question, "Mouvement de la monture", t, QMessageBox.NoButton, self)
+        m.setTextFormat(Qt.PlainText)
         ok = m.addButton("Pointer", QMessageBox.AcceptRole)
         m.setDefaultButton(m.addButton("Annuler", QMessageBox.RejectRole))
-        m.exec()
+        self._ouvre(m)
         if m.clickedButton() is ok and self.monture is not None:
-            self.monture.pointe(u, c.nom)
+            q = self._vise(c)                                  # refait au moment du clic : la question a pu rester ouverte longtemps
+            if q is not None:
+                self.monture.pointe(q[0], c.nom)
 
     # -- données -------------------------------------------------------------------------------------------------------------
     def _verifie_age(self):
@@ -15329,19 +16797,38 @@ class Fenetre(QMainWindow):
                               f"{datetime.date.fromisoformat((self.rg.get('tache') or TACHE_ROUGE)[1]):%d/%m/%Y}")
         Tache(f, fini, lambda e: self._message(f"Tache rouge : {e}. Dernière position connue conservée.") if dit else None)
 
+    @staticmethod
+    def _bon_fichier(q, f):
+        """le fichier reçu est-il bien celui qu'on attend, et entier ?"""
+        if q == "cometes":
+            return Cometes.lire(f).N > 100
+        if q == "tle":
+            return Satellites.lire(f).N > 100
+        with open(f, "rb") as g:                               # MPCORB : des lignes d'orbite au début comme à la fin
+            a = g.read(200_000)
+            g.seek(-20_000, 2)
+            b = g.read()
+        ligne = re.compile(rb"^[0-9A-Za-z~]{5}[0-9A-Za-z ]{2} .{180,}$", re.M)
+        return len(ligne.findall(a)) > 100 and len(ligne.findall(b)) > 10
+
     def _maj(self, q):
         url, nom, mini = {"mpcorb": (URL_MPCORB, "MPCORB.DAT", 10 ** 8), "cometes": (URL_COMETES, "CometEls.txt", 5000), "tle": (URL_TLE, "satellites.tle", 5000)}[q]
         dest = os.path.join(self.rg.dossier, nom)
+        if q in self.en_cours:
+            return self._message(f"{nom} est déjà en cours de téléchargement")
+        self.en_cours.add(q)
 
         def f(t):
-            return telecharge(url, dest, lambda a, b: t.prog.emit(f"Téléchargement de {nom} : {a / 1e6:.0f} Mo", (a / (b * (3.6 if url.endswith('.gz') else 1))) if b else .5), mini)
+            return telecharge(url, dest, lambda a, b: t.prog.emit(f"Téléchargement de {nom} : {a / 1e6:.0f} Mo", min(1.0, a / (b * (3.6 if url.endswith('.gz') else 1))) if b else .5), mini,
+                              verifie=lambda p: self._bon_fichier(q, p))
 
         def fini(p):
+            self.en_cours.discard(q)
             self._avance("", 1)
             m = self.mot
             m.tache({"mpcorb": lambda: m.charge_mpcorb(p), "cometes": lambda: m.charge_cometes(p), "tle": lambda: m.charge_tle(p)}[q])
             self._message(f"{nom} mis à jour")
-        Tache(f, fini, lambda e: (self._avance("", 1), self._message(f"{nom} : {e}", 15000)), self._avance)
+        Tache(f, fini, lambda e: (self.en_cours.discard(q), self._avance("", 1), self._message(f"{nom} : {e}", 15000)), self._avance)
 
     def _donnees(self):
         d = QDialog(self)
@@ -15400,16 +16887,22 @@ class Fenetre(QMainWindow):
         b = QPushButton("Fermer")
         b.clicked.connect(d.accept)
         v.addWidget(b, 0, Qt.AlignRight)
-        d.exec()
+        self._ouvre(d)
 
     def _fichier(self, q):
         f, _ = QFileDialog.getOpenFileName(self, "Choisir le fichier", self.rg.get("guide"), "Tous les fichiers (*)")
-        if f:
-            self.rg.met("fic_" + q, f)
-            m = self.mot
-            m.tache({"mpcorb": lambda: m.charge_mpcorb(f), "cometes": lambda: m.charge_cometes(f), "tle": lambda: m.charge_tle(f)}[q])
+        if not f:
+            return
+        m = self.mot
+
+        def charge():
+            {"mpcorb": m.charge_mpcorb, "cometes": m.charge_cometes, "tle": m.charge_tle}[q](f)
+            self.rg.met("fic_" + q, f)                         # retenu seulement s'il se lit : sinon il gênerait chaque démarrage
+        m.tache(charge)
 
     def _regalade(self, local=False):
+        if "galaxies" in self.en_cours:
+            return self._message("L'installation des galaxies est déjà en cours")
         fics = []
         if local:
             fics, _ = QFileDialog.getOpenFileNames(self, "Fichiers REGALADE ou autre catalogue de galaxies (CSV avec ligne d'en-tête)", self.rg.dossier, "CSV (*.csv *.csv.gz *.txt);;Tous (*)")
@@ -15417,12 +16910,13 @@ class Fenetre(QMainWindow):
                 return
         libre = shutil.disk_usage(self.rg.dossier).free
         if not local and libre < 4e9:
-            return QMessageBox.warning(self, "Place insuffisante", f"Il reste {fr(libre / 1e9, 1)} Go sur ce disque. Il en faut 4 pour installer REGALADE.")
+            return boite(self, QMessageBox.Warning, "Place insuffisante", f"Il reste {fr(libre / 1e9, 1)} Go sur ce disque. Il en faut 4 pour installer REGALADE.")
         if not local and QMessageBox.question(self, "REGALADE", "Le téléchargement compte plusieurs gigaoctets et peut durer plus d'une heure. La carte reste utilisable pendant ce temps. Continuer ?") != QMessageBox.Yes:
             return
         dos = os.path.join(self.rg.dossier, "galaxies_provisoire")
         shutil.rmtree(dos, ignore_errors=True)
-        os.makedirs(dos)
+        os.makedirs(dos, exist_ok=True)
+        self.en_cours.add("galaxies")
 
         def f(t):
             mor, tot = [], 0
@@ -15433,8 +16927,8 @@ class Fenetre(QMainWindow):
                     with (gzip.open(s, "rb") if s.lower().endswith(".gz") else open(s, "rb")) as g:
                         tot += importe_csv_galaxies(g, os.path.join(dos, f"p{k:02d}"), mor, 0 if s.lower().endswith(".gz") else os.path.getsize(s), pr)
                 else:
-                    with urllib.request.urlopen(urllib.request.Request(s, headers=AGENT), timeout=120) as g:
-                        tot += importe_csv_galaxies(g, os.path.join(dos, f"p{k:02d}"), mor, int(g.headers.get("Content-Length") or 0), pr)
+                    with INTERNET.open(urllib.request.Request(s, headers=AGENT), timeout=120) as g:
+                        tot += importe_csv_galaxies(FluxComplet(g), os.path.join(dos, f"p{k:02d}"), mor, int(g.headers.get("Content-Length") or 0), pr)
                 if shutil.disk_usage(dos).free < 1.6e9 and not local:
                     raise IOError("plus assez de place sur le disque")
             ga = Galaxies(self.rg.dossier)
@@ -15442,6 +16936,7 @@ class Fenetre(QMainWindow):
             return ga
 
         def fini(ga):
+            self.en_cours.discard("galaxies")
             shutil.rmtree(dos, ignore_errors=True)
             self._avance("", 1)
             self.vue.gal, self.vue.gal_vue = ga, None
@@ -15449,9 +16944,10 @@ class Fenetre(QMainWindow):
             self._message(f"{grand_nombre(ga.N)} galaxies installées")
 
         def rate(e):
+            self.en_cours.discard("galaxies")
             shutil.rmtree(dos, ignore_errors=True)
             self._avance("", 1)
-            QMessageBox.warning(self, "Galaxies", f"Installation interrompue : {e}\n\nTu peux aussi télécharger les fichiers CSV à la main depuis la page du catalogue "
+            boite(self, QMessageBox.Warning, "Galaxies", f"Installation interrompue : {e}\n\nTu peux aussi télécharger les fichiers CSV à la main depuis la page du catalogue "
                                 "(https://github.com/htranin/regalade), puis utiliser « Fichier CSV… ».")
         self.t_gal = Tache(f, fini, rate, self._avance)
 
@@ -15553,7 +17049,7 @@ class Fenetre(QMainWindow):
         b.accepted.connect(d.accept)
         b.rejected.connect(d.reject)
         v.addWidget(b)
-        if not d.exec():
+        if not self._ouvre(d):
             return
         c = st.currentData()
         t = st.currentText().split("  ")[0].strip()
@@ -15588,6 +17084,7 @@ class Fenetre(QMainWindow):
         self.mot.arret = True
         if self.monture:
             self.monture.ferme()
+            self.monture.join(2)                               # le temps de rendre sa liaison à la monture
         if self.serveurs:
             self.serveurs.ferme()
         self.fil.quit()
@@ -15599,6 +17096,18 @@ class Fenetre(QMainWindow):
 # ============================================================================
 # 14. LANCEMENT
 # ============================================================================
+def menage(dossier):
+    """efface les fichiers provisoires laissés par une fermeture en plein téléchargement (jusqu'à plusieurs Go pour les galaxies)."""
+    try:
+        for n in os.listdir(dossier):
+            f = os.path.join(dossier, n)
+            if (n.endswith(".partiel") or n == "galaxies_provisoire") and time.time() - max(
+                    os.path.getmtime(x) for x in [f] + ([os.path.join(f, y) for y in os.listdir(f)] if os.path.isdir(f) else [])) > 900:
+                shutil.rmtree(f, ignore_errors=True) if os.path.isdir(f) else os.remove(f)
+    except OSError:                                            # encore utilisé par une autre carte ouverte : la prochaine fois
+        pass
+
+
 def principal():
     if os.name == "nt":
         try:
@@ -15611,15 +17120,12 @@ def principal():
     f.setSamples(0)
     f.setSwapInterval(1)
     QSurfaceFormat.setDefaultFormat(f)
+    sys.setswitchinterval(0.001)                               # un fil qui calcule rend la main à l'interface en 1 ms au lieu de 5
     app = QApplication(sys.argv)
     app.setApplicationName("CarteCielNEO")
     QLocale.setDefault(QLocale(QLocale.French, QLocale.France))
-    ici = os.path.dirname(os.path.abspath(__file__))
-    d = os.path.join(ici, "CarteCielNEO_donnees")
-    b = os.path.join(os.path.expanduser("~"), "Desktop", "CarteCielNEO_donnees")
-    if not os.path.isfile(os.path.join(d, "reglages.json")) and os.path.isfile(os.path.join(b, "reglages.json")):
-        d = b                                                  # programme lancé d'un autre dossier : mêmes réglages et catalogues
-    rg = Reglages(os.environ.get("CARTECIEL_DONNEES") or d)
+    rg = Reglages(_dossier_donnees())
+    threading.Thread(target=menage, args=(rg.dossier,), daemon=True).start()
     w = Fenetre(rg)
     w.montre() if "--fenetre" not in sys.argv else w.show()
     return app, w
