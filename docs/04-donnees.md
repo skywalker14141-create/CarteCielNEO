@@ -22,6 +22,8 @@ Un téléchargement coupé, ou une page d'erreur reçue à la place du fichier, 
 
 Ils sont calculés par le JPL et téléchargés par tranches : environ six mois à la fois (45 jours avant la date affichée, 135 jours après). La tranche suivante est cherchée d'avance, quand il reste moins de 45 jours. Tu n'as rien à faire. Pendant une animation d'un jour par seconde ou plus, rien n'est téléchargé : la tranche arrive quand l'animation s'arrête. Sans internet, au-delà de la période téléchargée, seuls les satellites disparaissent : le reste de la carte fonctionne.
 
+La liste des [phénomènes mutuels](03-la-carte.md#phénomènes-mutuels-phému) télécharge elle aussi les positions dont elle a besoin, pour les satellites de la planète choisie.
+
 ## Les étoiles
 
 Deux catalogues sont possibles.

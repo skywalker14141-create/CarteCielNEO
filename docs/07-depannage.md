@@ -23,6 +23,7 @@
 | Tout est rouge | c'est le mode nuit : bouton **Nuit** |
 | La carte semble à l'envers | volet gauche → **Orientation** → *Nord en haut* ; vérifie **Inverser N/S** et **E/O** |
 | Un satellite de planète manque | il faut internet au moins une fois pour la période affichée |
+| La liste des phénomènes mutuels est vide | décoche **Visibles d'ici** ; hors saison, c'est normal : le texte au-dessus du tableau donne les dates de la saison la plus proche |
 
 ## Vitesse
 

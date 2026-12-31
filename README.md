@@ -19,6 +19,7 @@ Le programme est en français, tient dans **un seul fichier** (`CarteCielNEO.py`
 - Suivre les **candidats NEOCP** du Minor Planet Center et tes propres découvertes.
 - Calculer des **éphémérides** et les comparer au JPL.
 - Regarder **la Lune, les planètes et leurs satellites** de près, avec les passages, les ombres et les éclipses.
+- Trouver et revoir les **phénomènes mutuels** des satellites de Jupiter, Saturne et Uranus (phému).
 - Piloter une **monture ASCOM** depuis la carte (facultatif).
 
 ## Ce qu'il te faut
@@ -65,6 +66,13 @@ Positions comparées à **JPL Horizons** pendant le développement (le plus gran
 | Satellites d'Uranus (un instant contrôlé) | 0,055″ |
 
 Ces chiffres valent pour ces cas-là. La précision réelle d'un astéroïde dépend surtout de la qualité de son orbite.
+
+Phénomènes mutuels des satellites, comparés à des prédictions publiées :
+
+- **Jupiter, 2026-2027** : 283 retrouvés sur les 287 de l'IMCCE, la moitié à moins de 5 secondes près. Les 4 autres sont des frôlements (0,2 % de lumière perdue au plus).
+- **Saturne, 2025-2026** : les 11 de la liste d'IOTA/ES sont retrouvés, la moitié à moins de 36 secondes près, le pire à 2 min 15 s.
+
+Ces essais ont été faits avec des théories du mouvement des satellites (L1.2 et TASS 1.7), pas avec les positions du JPL que le programme télécharge.
 
 **À savoir avant de t'en servir :**
 

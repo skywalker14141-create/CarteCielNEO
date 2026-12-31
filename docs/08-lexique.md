@@ -24,6 +24,7 @@
 | **Éphéméride** | tableau des positions d'un astre au fil du temps |
 | **TLE** | format des orbites de satellites artificiels |
 | **Opposition** | direction opposée au Soleil |
+| **Phému** | phénomène mutuel : un satellite d'une planète passe devant un autre (occultation) ou dans son ombre (éclipse) |
 | **Écliptique** | le chemin apparent du Soleil ; les planètes restent près de lui |
 | **Astrométrie** (*plate solving*) | reconnaître les étoiles d'une photo pour savoir exactement où elle pointe |
 | **ASCOM** | le standard Windows qui permet aux logiciels de piloter le matériel astro |

@@ -808,6 +808,8 @@ CENTRES = {599: (JUP, 120), 699: (SAT, 180), 799: (URA, 360), 899: (NEP, 360), 9
 CENTRE_DE = {ip: c for c, (ip, _) in CENTRES.items()}
 PHASE_LUNES = {501: .040, 502: .021, 503: .028, 504: .058}                               # magnitude par degré de phase (galiléens)
 APLATI = {MAR: .9941, JUP: .93513, SAT: .90204, URA: .97707, NEP: .98292, PLU: 1.0}       # rayon polaire / équatorial
+# satellites assez gros, et qui tournent presque dans un même plan : ils se cachent et s'éclipsent entre eux (phénomènes mutuels, ou phému)
+MUTUELS = {JUP: (501, 502, 503, 504), SAT: (601, 602, 603, 604, 605, 606, 607, 608), URA: (705, 701, 702, 703, 704)}
 DE_PLANETE = {MAR: "de Mars", JUP: "de Jupiter", SAT: "de Saturne", URA: "d'Uranus", NEP: "de Neptune", PLU: "de Pluton"}
 
 
@@ -832,6 +834,18 @@ def vecteurs_decode(texte):
     if not np.isfinite(a).all() or pas <= 0:
         raise ValueError("table de Horizons illisible")
     return float(l[0][0]) - J2000, pas, a
+
+
+def hermite(t0, h, a, t):
+    """positions (n, 3) aux instants t, lues dans une table (position, vitesse) de pas h qui commence à t0 ; nan en dehors."""
+    x = (t - t0) / h                                             # t peut être nan : instant d'un satellite sans position
+    i = np.clip(np.floor(np.nan_to_num(x)), 0, len(a) - 2).astype(int)
+    s = (x - i)[:, None]
+    p, q = a[i].astype(float), a[i + 1].astype(float)
+    s2, s3 = s * s, s * s * s
+    P = (2 * s3 - 3 * s2 + 1) * p[:, :3] + (s3 - 2 * s2 + s) * h * p[:, 3:] + (3 * s2 - 2 * s3) * q[:, :3] + (s3 - s2) * h * q[:, 3:]
+    P[~((x >= 0) & (x <= len(a) - 1))] = np.nan
+    return P
 
 
 class Lunes:
@@ -877,9 +891,28 @@ class Lunes:
         s2, s3 = s * s, s * s * s
         return (2 * s3 - 3 * s2 + 1) * p[:3] + (s3 - 2 * s2 + s) * h * p[3:] + (3 * s2 - 2 * s3) * q[:3] + (s3 - s2) * h * q[3:]
 
-    def manquants(self, t):
-        """les corps sans position à l'instant t : centres des planètes d'abord, puis gros satellites, puis petits."""
-        l = [c for c in list(CENTRES) + list(LUNES)
+    def suite(self, code, t):
+        """positions (n, 3) à une suite d'instants ; nan hors des périodes téléchargées."""
+        P = np.full((len(t), 3), np.nan)
+        for t0, h, a in self.blocs.get(code, ()):              # comme bloc() : le dernier téléchargé l'emporte
+            k = np.flatnonzero((t >= t0) & (t <= t0 + h * (len(a) - 1)))
+            if len(k):
+                P[k] = hermite(t0, h, a, t[k])
+        return P
+
+    def trou(self, a, b, codes):
+        """premier instant entre a et b où manque la position d'un des corps de la liste codes ; None si tout est là."""
+        while a < b:
+            if self.manquants(a, codes):
+                return a
+            l = [self.bloc(c, a) for c in codes]
+            a = min((x[0] + x[1] * (len(x[2]) - 1) for x in l if x is not None), default=b) + 1e-6
+        return None
+
+    def manquants(self, t, codes=None):
+        """les corps (tous, ou ceux de la liste codes) sans position à l'instant t : centres des planètes d'abord, puis gros
+        satellites, puis petits."""
+        l = [c for c in codes or list(CENTRES) + list(LUNES)
              if self.bloc(c, t) is None and not any(a <= t <= b for a, b in self.refus.get(c, ()))]
         return sorted(l, key=lambda c: 0 if c in CENTRES else 1 if LUNES[c][3] > 150 else 2)
 
@@ -905,12 +938,13 @@ class Lunes:
             np.savez_compressed(g, **d)
         os.replace(self.f + ".tmp", self.f)
 
-    def telecharge(self, t, progres=None, lire=None):
-        """télécharge ce qui manque autour de l'instant t. -> (nombre de corps reçus, liste des erreurs)."""
+    def telecharge(self, t, progres=None, lire=None, codes=None):
+        """télécharge ce qui manque autour de l'instant t. Avec codes : seulement les corps de cette liste, s'ils manquent au début de
+        la période. -> (nombre de corps reçus, liste des erreurs)."""
         with self.verrou:
             lire = lire or (lambda url: http_lit(url, 120))
             a, b = math.floor(t) - self.AVANT, math.floor(t) + self.APRES
-            codes, recus, erreurs = self.manquants(t), 0, []
+            codes, recus, erreurs = self.manquants(t) if codes is None else self.manquants(t - self.AVANT, codes), 0, []
             try:
                 for i, c in enumerate(codes):
                     nom = LUNES[c][0] if c in LUNES else "centre " + DE_PLANETE[CENTRES[c][0]]
@@ -1007,7 +1041,7 @@ def lune_geometrie(base, code, pl, rep):
     if vers_sol > 0 and ps < R + rm + pen and rm > 0.3 * pen:    # ombre du satellite sur la planète
         disque = (*(Xb / R), rm / R)
     c = croix(u, v)
-    return {"lune": True, "code": code, "nom": nom, "planete": pl["nom"], "ip": ip, "vec": u, "delta": dl, "r": rs, "mag": mag, "phase": phase,
+    return {"lune": True, "code": code, "nom": nom, "planete": pl["nom"], "ip": ip, "pos": pos, "vec": u, "delta": dl, "r": rs, "mag": mag, "phase": phase,
             "diam": 2 * math.degrees(math.asin(min(1.0, rm / AU_KM / dl))) * 3600, "lum": lum, "t": t, "M": M, "couleur": couleur,
             "sep": math.atan2(norme(c), float(u @ v)) / DEG * 3600, "pa": math.degrees(math.atan2(float(dv @ est), float(dv @ croix(v, est)))) % 360,
             "cache": vers_obs < 0 and ecart < R, "devant": vers_obs > 0 and ecart < R + rm, "eclaire": eclaire, "ombre": ombre,
@@ -1027,7 +1061,254 @@ def lune_situation(m):
         l.append("devant + ombre portée" if m["ombre"] else "devant le disque")
     elif m["ombre"]:
         l.append("ombre sur le disque")
+    if not m["cache"] and m["eclaire"] >= .02:                   # caché ou éteint par sa planète : le reste ne se voit pas
+        l += m.get("mutuel", [])
     return ", ".join(l) or "visible"
+
+
+# -- phénomènes mutuels : un satellite passe devant un autre (occultation) ou lui fait de l'ombre (éclipse) ------------
+def part_cachee(d, R, r):
+    """part d'un disque de rayon r que cache un disque de rayon R dont le centre est à la distance d (tableaux acceptés)."""
+    d, R, r = np.maximum(d, 1e-9), np.maximum(R, 1e-9), np.maximum(r, 1e-9)
+    a = np.arccos(np.clip((d * d + r * r - R * R) / (2 * d * r), -1, 1))
+    b = np.arccos(np.clip((d * d + R * R - r * r) / (2 * d * R), -1, 1))
+    return np.clip((a - np.sin(2 * a) / 2 + (R / r) ** 2 * (b - np.sin(2 * b) / 2)) / math.pi, 0, 1)
+
+
+def _globe(n):
+    """n points répartis également sur le disque d'un globe vu de face : x, y et hauteur, pour un rayon de 1."""
+    k = np.arange(n) + .5
+    r, f = np.sqrt(k / n), k * math.pi * (3 - math.sqrt(5))
+    return np.stack([r * np.cos(f), r * np.sin(f), np.sqrt(1 - r * r)], 1)
+
+
+GLOBE = _globe(800)
+SOLEIL_R = np.sqrt((np.arange(16) + .5) / 16)                    # le Soleil en 16 anneaux d'égale surface : rayon et éclat (bord plus sombre)
+SOLEIL_I = 1 - .6 * (1 - np.sqrt(1 - SOLEIL_R ** 2))
+SOLEIL_I /= SOLEIL_I.sum()
+
+
+def soleil_cache(d, R, p):
+    """part de la lumière du Soleil arrêtée par un globe de rayon R à la distance d de l'axe, là où le Soleil a le rayon apparent p."""
+    d, x = d[:, None], SOLEIL_R * p[:, None]
+    return np.arccos(np.clip((x * x + d * d - R * R) / np.maximum(2 * x * d, 1e-9), -1, 1)) @ SOLEIL_I / math.pi
+
+
+def perte_eclipse(w, sol, obs, RA, RB, pen):
+    """part de sa lumière que perd un satellite de rayon RB dans l'ombre d'un autre, de rayon RA. w : position de l'autre vue du
+    premier (km) ; sol, obs : directions du Soleil et de l'observateur ; pen : rayon apparent du Soleil (radians)."""
+    e = croix(obs, np.array([0.0, 0.0, 1.0]))
+    e /= norme(e)
+    P = GLOBE @ np.array([e, croix(obs, e), obs])
+    m0 = np.maximum(P @ sol, 0.0)
+    g = 1.4 * m0 / (m0 + GLOBE[:, 2]) + .3 * m0                  # éclairement du sol, le même que sur la carte
+    v = w - RB * P
+    k = v @ sol
+    d = np.sqrt(np.maximum(np.einsum('ij,ij->i', v, v) - k * k, 0.0))
+    return float(g @ soleil_cache(d, RA, np.maximum(k * pen, 1e-6)) / g.sum())
+
+
+def mutuels(base, ms, pl):
+    """ce que les satellites d'une même planète se font entre eux à l'instant affiché. Complète chacun, s'il y a lieu, avec
+    « ombres » (celles qu'il reçoit, dans son repère), « mutuel » (quelques mots), « perdu » (part de lumière en moins) et sa magnitude."""
+    def perd(m, f, mot):
+        m.setdefault("mutuel", []).append(mot)
+        m["perdu"] = 1 - (1 - m.get("perdu", 0.0)) * (1 - f)
+        m["mag"] -= 2.5 * math.log10(max(1 - f, 1e-4))
+    X, U, S = (np.array([m[k] for m in ms]) for k in ("pos", "vec", "lum"))
+    R = np.array([LUNES[m["code"]][3] for m in ms])
+    W = (X[None] - X[:, None]) * AU_KM                           # W[b, a] : a vu de b
+    k = np.einsum('baj,bj->ba', W, S)
+    d = np.sqrt(np.maximum(np.einsum('baj,baj->ba', W, W) - k * k, 0.0))
+    for b, a in np.argwhere((k > 0) & (d < R + R[:, None] + k * ms[0]["pen"] + 500)).tolist():       # 500 km : a bouge pendant le trajet de la lumière
+        m = ms[b]
+        t = m["t"] - norme(W[b, a]) / AU_KM / C_AUJ              # l'instant où a a arrêté la lumière
+        x = base.rel(ms[a]["code"], t)
+        if x is None:
+            continue
+        w = (pl["bary"] + pl["vbary"] * (t - pl["t"]) + x - m["pos"]) * AU_KM
+        if norme(croix(w, m["lum"])) < R[a] + R[b] + float(w @ m["lum"]) * m["pen"]:
+            m.setdefault("ombres", []).append((*(m["M"] @ w / R[b]), R[a] / R[b]))
+            perd(m, perte_eclipse(w, m["lum"], -m["vec"], R[a], R[b], m["pen"]), "éclipsé par " + ms[a]["nom"])
+    r = R / np.array([m["delta"] for m in ms]) / AU_KM           # rayons apparents
+    s = np.sqrt(((U[None] - U[:, None]) ** 2).sum(-1))
+    for i, j in np.argwhere(np.triu(s < r + r[:, None], 1)).tolist():
+        if ms[i]["delta"] > ms[j]["delta"]:
+            i, j = j, i
+        ms[i].setdefault("mutuel", []).append("devant " + ms[j]["nom"])
+        perd(ms[j], float(part_cachee(s[i, j], r[i], r[j])), "occulté par " + ms[i]["nom"])
+
+
+class Mutuels:
+    """Recherche des phénomènes mutuels des satellites d'une planète entre deux dates (jours TDB).
+    « O », occultation : un satellite passe devant un autre, vu de la Terre. « E », éclipse : il passe devant, vu du Soleil."""
+    PAS = 5 / 1440                                               # jours entre deux positions, pour repérer les rapprochements
+    MAXI = 240                                                   # minutes : aucun phénomène ne dure plus du double
+
+    def __init__(self, eph, lunes, ip, a, b):
+        self.eph, self.lunes, self.ip, self.a, self.b = eph, lunes, ip, a, b
+        self.t0 = math.floor(a) - 1.0
+        P, V = eph.pv(self.t0 + np.arange(math.ceil(b) - self.t0 + 2.0))
+        self.jours = {i: np.concatenate([P[:, i], V[:, i]], 1) for i in (TER, SOL, ip)}      # un point par jour suffit, à 70 m près
+
+    def astre(self, i, t):
+        return hermite(self.t0, 1.0, self.jours[i], t)
+
+    def lune(self, c, t):
+        return self.astre(self.ip, t) + self.lunes.suite(c, t)
+
+    @staticmethod
+    def long(v):
+        return np.sqrt(np.einsum('ij,ij->i', v, v))
+
+    def vue(self, c, t, E):
+        """satellite c vu de la Terre, placée en E, à l'instant t -> position, instant où sa lumière est partie."""
+        s = t - self.long(self.astre(self.ip, t) - E) / C_AUJ
+        for _ in range(2):                                       # le satellite se déplace dix mille fois moins vite que la lumière
+            X = self.lune(c, s)
+            s = t - self.long(X - E) / C_AUJ
+        return X, s
+
+    def geometrie(self, g, x, y, t):
+        """x devant y à l'instant t -> position de x vue de y (km), direction du Soleil (ou de la Terre pour une occultation) vue
+        de y, direction de la Terre, rayon apparent du Soleil (nul pour une occultation)."""
+        E = self.astre(TER, t)
+        Y, s = self.vue(y, t, E)
+        v = E - Y
+        v /= self.long(v)[:, None]
+        if g == "O":
+            return (self.vue(x, t, E)[0] - Y) * AU_KM, v, v, np.zeros(len(t))
+        W = self.lune(x, s) - Y
+        W = self.lune(x, s - self.long(W) / C_AUJ) - Y           # à l'instant où x a arrêté la lumière
+        q = self.astre(SOL, s) - Y
+        n = self.long(q)
+        return W * AU_KM, q / n[:, None], v, RAYONS_KM[SOL] / (n * AU_KM)
+
+    def ecart(self, g, x, y, t):
+        """-> avance de x sur y (positive s'il est devant), distance de x à l'axe qui passe par y, distance où ils se touchent (km)."""
+        W, q, _, pen = self.geometrie(g, x, y, t)
+        k = np.einsum('ij,ij->i', W, q)
+        d = np.sqrt(np.maximum(np.einsum('ij,ij->i', W, W) - k * k, 0.0))
+        return k, np.where(np.isfinite(d), d, 1e12), LUNES[x][3] + LUNES[y][3] + np.maximum(k, 0) * pen
+
+    def dedans(self, g, x, y, t):
+        k, d, m = self.ecart(g, x, y, t)
+        return (k > 0) & (d < m)
+
+    def rapprochements(self):
+        """{(genre, satellite devant, satellite derrière): instants à cinq minutes près}"""
+        t = np.arange(self.a, self.b, self.PAS)
+        E = self.astre(TER, t)
+        S = self.astre(SOL, t - self.long(self.astre(self.ip, t) - E) / C_AUJ)
+        codes = [c for c in MUTUELS[self.ip] if self.lunes.blocs.get(c)]
+        P, res = {c: self.vue(c, t, E)[0] for c in codes}, {}
+        for g, O in (("O", E), ("E", S)):
+            V = {c: P[c] - O for c in codes}
+            N = {c: self.long(V[c]) for c in codes}
+            for i, x in enumerate(codes):
+                for y in codes[i + 1:]:
+                    d = self.long(croix(V[x], V[y])) / N[x] * AU_KM
+                    d = np.where(np.isfinite(d), d, 1e12)
+                    k = N[y] - N[x]                              # 5 500 km : le chemin d'un pas, et la lumière qui n'a pas la même route à faire
+                    m = LUNES[x][3] + LUNES[y][3] + np.abs(k) * RAYONS_KM[SOL] / 5 + 5500
+                    j = np.flatnonzero((d[1:-1] <= d[:-2]) & (d[1:-1] < d[2:]) & (d[1:-1] < m[1:-1])) + 1
+                    for devant in (True, False):
+                        q = j[(k[j] > 0) == devant]
+                        if len(q):
+                            res[(g, x, y) if devant else (g, y, x)] = t[q]
+        return res
+
+    def cherche(self, avance=None):
+        """-> liste de phénomènes, par date : dict(g, x devant, y derrière, t1, tm, t2 en jours TDB, perte : part de lumière que perd y)."""
+        res, groupes = [], self.rapprochements()
+        for n, ((g, x, y), t) in enumerate(groupes.items()):
+            if avance:
+                avance(n / len(groupes))
+            h = self.PAS
+            for _ in range(3):                                   # le plus court écart : à 30 s, puis 3 s, puis 0,3 s
+                F = np.linspace(-h, h, 21)
+                k, d, m = self.ecart(g, x, y, (t[:, None] + F).ravel())
+                t = t + F[np.argmin((d / m).reshape(len(t), -1), 1)]
+                h /= 10
+            t = t[self.dedans(g, x, y, t)]
+            if not len(t):
+                continue
+            M = self.MAXI                                        # début et fin : à la minute, puis de plus en plus près
+            T = t[:, None] + np.arange(-M, M + 1) / 1440
+            o = self.dedans(g, x, y, T.ravel()).reshape(T.shape)
+            o[:, 0] = o[:, -1] = False
+            i = np.arange(len(t))
+            bords = []
+            for s in (-1, 1):
+                q = np.argmin(o[:, M::s], 1)                     # premier instant où c'est fini, de ce côté
+                a, b = T[i, M + s * (q - 1)], T[i, M + s * q]
+                for _ in range(11):                              # à 0,03 s près
+                    c = (a + b) / 2
+                    z = self.dedans(g, x, y, c)
+                    a, b = np.where(z, c, a), np.where(z, b, c)
+                bords.append(a)
+            k, d, m = self.ecart(g, x, y, t)
+            l = []
+            for t1, tm, t2, e in sorted(zip(bords[0].tolist(), t.tolist(), bords[1].tolist(), (d / m).tolist())):
+                if l and t1 <= l[-1][2]:                         # deux rapprochements d'un même phénomène, très lent : on garde le plus serré
+                    if e < l[-1][3]:
+                        l[-1] = (l[-1][0], tm, max(t2, l[-1][2]), e)
+                else:
+                    l.append((t1, tm, t2, e))
+            for t1, tm, t2, e in l:
+                res.append({"g": g, "x": x, "y": y, "t1": t1, "tm": tm, "t2": t2, "perte": self.perte(g, x, y, tm, t2 - t1)})
+        return sorted(res, key=lambda e: e["tm"])
+
+    def perte(self, g, x, y, tm, duree):
+        """part de lumière que perd y au plus fort du phénomène."""
+        t = tm + duree * np.array([-.1, -.05, 0.0, .05, .1])
+        if g == "O":
+            _, d, _ = self.ecart(g, x, y, t)
+            return float(part_cachee(d, LUNES[x][3], LUNES[y][3]).max())
+        return max(perte_eclipse(w, q, v, LUNES[x][3], LUNES[y][3], p) for w, q, v, p in zip(*self.geometrie(g, x, y, t)))
+
+    def du_site(self, l, site, dut1=0.0, hmin=15.0, horizon=None):
+        """complète chaque phénomène avec ce qu'on en voit du site : dates TU, hauteurs, écart au bord de la planète, et si elle le cache."""
+        n = NOMS_CORPS[self.ip]
+        if not l:
+            return []
+        U = tdb_vers_utc(np.array([e[k] for e in l for k in ("t1", "tm", "t2")]))
+        reps, res = reperes(self.eph, site, U, dut1), []
+        for j, e in enumerate(l):
+            vu, cache, ombre = False, 0, 0
+            for q, rep in enumerate(reps[3 * j:3 * j + 3]):      # au début, au maximum et à la fin
+                pl = planete_vue(self.lunes, self.ip, rep)
+                m = lune_geometrie(self.lunes, e["y"], pl, rep)
+                if m is None:                                    # au bord de la période téléchargée
+                    break
+                h, az = (float(z) for z in rep.altaz(m["vec"]))
+                hs = float(rep.altaz(rep.P[SOL] - rep.obs)[0])
+                z = hmin if horizon is None else max(hmin, float(np.interp(az, horizon[:, 0], horizon[:, 1])))
+                cache += m["cache"]
+                ombre += not m["cache"] and m["eclaire"] < .5
+                vu |= not m["cache"] and m["eclaire"] >= .5 and h >= z and hs < -6
+                if q == 1:
+                    e.update(h=h, hs=hs, bord=m["sep"] - pl["diam"] / 2, devant=m["devant"],
+                             diam=2 * max(LUNES[e["x"]][3], LUNES[e["y"]][3]) / (m["delta"] * AU_KM) / DEG)
+            else:
+                mot = "caché par " + n if cache else "dans l'ombre " + DE_PLANETE[self.ip] if ombre else "devant " + n if e["devant"] else ""
+                e.update(zip(("u1", "um", "u2"), U[3 * j:3 * j + 3].tolist()), vu=bool(vu), mot=("en partie " if 0 < cache + ombre < 3 else "") + mot)
+                res.append(e)
+        return res
+
+
+def saison_mutuels(eph, ip, t):
+    """dates, avant et après t, où le Soleil traverse le plan des satellites : le milieu d'une saison de phénomènes mutuels."""
+    P = {JUP: 4333, SAT: 10759, URA: 30688}[ip] * .6
+    T = np.arange(t - P, t + P, 20.0)
+    T = T[(T > -164000) & (T < 237000)]                          # les années couvertes par DE440
+    if len(T) < 2:
+        return None, None
+    Q, _ = eph.pv(T)
+    b = (Q[:, SOL] - Q[:, ip]) @ orientation(NOMS_CORPS[ip], t)[2]
+    k = np.flatnonzero((b[1:] > 0) != (b[:-1] > 0))
+    z = T[k] - b[k] * 20.0 / (b[k + 1] - b[k])
+    return next(iter(z[z <= t][::-1].tolist()), None), next(iter(z[z > t].tolist()), None)
 
 
 # -- aspect des satellites et de Pluton : cartes schématiques dessinées d'après les grandes structures connues --
@@ -3932,6 +4213,11 @@ def horizons_decode(t):
 # ============================================================================
 # 10. MOTEUR TEMPS RÉEL (dans son propre fil, l'interface ne bloque jamais)
 # ============================================================================
+def pourcent(x):
+    """part de lumière perdue."""
+    return "100 %" if x > .9995 else f"{fr(100 * x, 1)} %" if x > .985 else "moins de 1 %" if x < .01 else f"{fr(100 * x, 0)} %"
+
+
 def grand_nombre(x):
     return f"{x:,.0f}".replace(",", "\u202f")
 
@@ -3978,6 +4264,7 @@ class Moteur(QObject):
         self.com = Cometes()
         self.sat = Satellites()
         self.lunes = Lunes(reglages.dossier)                   # satellites des planètes
+        self._vues = (None, {})                                # ceux de la dernière carte calculée : (instant, {numéro: satellite})
         self.voulu = None
         self.zone = None                                       # partie du ciel affichée par la carte (Vue.zone)
         self.dernier = None                                    # dernier instant calculé
@@ -4592,6 +4879,11 @@ class Moteur(QObject):
             if m["disque"]:
                 par[v[2]].setdefault("ombres", []).append(m["disque"])
                 par[v[2]]["pen"] = m["pen"]
+        for ip, codes in MUTUELS.items():
+            l = [m for m in res if m["code"] in codes]
+            if len(l) > 1:
+                mutuels(self.lunes, l, par[ip])
+        self._vues = rep, {m["code"]: m for m in res}
         return res
 
     def lune(self, code, rep):
@@ -4917,9 +5209,10 @@ class Moteur(QObject):
             s.update(r=p["r"], mag=p["mag"], phase=p["phase"], diam=p["diam"])
             return s
         if c.genre == "satn":
-            m = self.lune(c.idx, rep)
+            m = self._vues[1].get(c.idx) if self._vues[0] is rep else None         # celui de la carte sait ce que lui font les autres
+            m = m or self.lune(c.idx, rep)
             s.update(r=m["r"], mag=m["mag"], phase=m["phase"], diam=m["diam"], sep=m["sep"], pa_pl=m["pa"], planete=m["planete"],
-                     ip=m["ip"], situation=lune_situation(m))
+                     ip=m["ip"], situation=lune_situation(m), perdu=m.get("perdu") if not m["cache"] and m["eclaire"] >= .98 else None)
             return s
         o = self.orbite_de(c)
         if o is None:                                          # candidat retiré de la liste : il n'a plus d'orbite
@@ -11980,6 +12273,12 @@ uniform int uMode, uAnneaux, uNuit;
 uniform sampler2D uTex, uRel, uAnn;
 uniform int uNL; uniform vec4 uL[12]; uniform float uPen; uniform vec4 uOmbre;
 const float PI = 3.14159265;
+float cachee(float d, float R, float p) {                    // part du Soleil (rayon p) que cache un satellite (rayon R) a la distance d de l'axe
+  if (d >= R + p) return 0.0;
+  if (d <= abs(R - p)) return min(1.0, R * R / (p * p));
+  float a = acos(clamp((d * d + p * p - R * R) / (2.0 * d * p), -1.0, 1.0)), b = acos(clamp((d * d + R * R - p * p) / (2.0 * d * R), -1.0, 1.0));
+  return clamp((p * p * (a - 0.5 * sin(2.0 * a)) + R * R * (b - 0.5 * sin(2.0 * b))) / (PI * p * p), 0.0, 1.0);
+}
 vec4 ton(vec2 q, float fD) {
   vec3 o = q.x * uX + q.y * uY;
   vec3 e = vec3(1.0, 1.0, 1.0 / uPol), oo = o * e, dd = uD * e, ss = uSol * e;
@@ -12011,12 +12310,9 @@ vec4 ton(vec2 q, float fD) {
       if (uMode == 3) s = m0 > 0.0 ? pow(m0, uK) * pow(max(mu, 0.05), uK - 1.0) : 0.0;             // atmosphere : Minnaert
       else s = 0.7 * 2.0 * m0 / (m0 + mu) + 0.3 * m0;                                              // sol nu : Lommel-Seeliger
       float px = 1.0 / uPx;
-      for (int i = 0; i < uNL; i++) {                        // ombres des satellites sur le globe, avec leur pénombre
+      for (int i = 0; i < uNL; i++) {                        // ombres des satellites, sur le globe ou sur un autre satellite, avec leur pénombre
         vec3 v = uL[i].xyz - P; float k = dot(v, uSol);
-        if (k > 0.0) {
-          float d = length(v - k * uSol), p = max(k * uPen, px), R = uL[i].w;
-          s *= 1.0 - min(1.0, R * R / (p * p)) * (1.0 - smoothstep(R - p, R + p, d));
-        }
+        if (k > 0.0) s *= 1.0 - cachee(length(v - k * uSol), uL[i].w, max(k * uPen, px));
       }
       if (uOmbre.w > 0.0) {                                  // ombre de la planète sur un satellite
         vec3 v = uOmbre.xyz - P; float k = dot(v, uSol);
@@ -12232,7 +12528,10 @@ class Astres:
         u = self.u
         GL.glUniform2f(u["uC"], x, y)
         GL.glUniform1f(u["uR"], r)
-        GL.glUniform1i(u["uNL"], 0)
+        ombres = q.get("ombres", [])[:12]                      # celles des autres satellites
+        GL.glUniform1i(u["uNL"], len(ombres))
+        if ombres:
+            GL.glUniform4fv(u["uL"], len(ombres), np.array(ombres, 'f4'))
         GL.glUniform1i(u["uAnneaux"], 0)
         if "point" in q:                                       # non résolu : un point, comme une étoile
             GL.glUniform1i(u["uMode"], 4)
@@ -13339,7 +13638,7 @@ class Vue(QOpenGLWidget):
                     p.setFont(f)
         p.setPen(self._coul("texte"))
         q = self.champ
-        s = f"{q:.0f}°" if q >= 10 else f"{q:.1f}°" if q >= 1 else f"{q * 60:.1f}'"
+        s = f"{q:.0f}°" if q >= 10 else f"{q:.1f}°" if q >= 1 else f"{q * 60:.1f}'" if q * 60 >= 1 else f"{q * 3600:.1f}″"
         p.drawText(QRectF(0, 6, self.width() - 10, 16), Qt.AlignRight, "champ " + s.replace(".", ","))
         if self.source() is self.gaia and self.gaia is not None and self.vis:
             n = sum(c in self.tuiles for c in self.vis)
@@ -13470,7 +13769,8 @@ class Vue(QOpenGLWidget):
                 rp = planetes[m["planete"]]["diam"] / 2 * px
                 if rp < 3 and m["sep"] * px < 6:               # confondu avec le point de la planète
                     continue
-                l.append(({**m, "point": max(.3, min(1.0, t / 1.4))}, float(X), float(Y), float(point)))
+                a = max(.12, (1 - m.get("perdu", 0.0)) ** .45)   # dans l'ombre d'un autre, ou derrière lui, le point pâlit
+                l.append(({**m, "point": max(.3, min(1.0, t / 1.4)) * a}, float(X), float(Y), float(point)))
         self.lm = l
         return l
 
@@ -13592,7 +13892,7 @@ class Vue(QOpenGLWidget):
                         self._etiquette(p, X, Y, R["noms_sat"][R["sat_i"][j]], "sat")
 
     volet_g = volet_d = poignees = False
-    CHAMP_MIN = 8 / 3600                                       # degrés : assez serré pour Uranus et Neptune
+    CHAMP_MIN = 1 / 3600                                       # degrés : assez serré pour voir un satellite de Saturne passer devant un autre
     fiche = None                                               # (nom, type, lignes) de l'objet choisi
 
     def _bords(self, p):
@@ -14143,7 +14443,7 @@ QPushButton#fort:enabled { background: #2f6fd0; border-color: #4d8bea; font-weig
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateTimeEdit, QPlainTextEdit { background: #0a101b; border: 1px solid #2d3f61; border-radius: 4px; padding: 4px; selection-background-color: #2f6fd0; }
 QComboBox QAbstractItemView, QMenu, QListWidget { background: #0f1726; border: 1px solid #2d3f61; selection-background-color: #2f6fd0; }
 QMenu::item { padding: 5px 22px; } QMenu::item:selected { background: #2f6fd0; }
-QTableView { background: #0a101b; alternate-background-color: #0e1625; gridline-color: #1b2740; border: 1px solid #22304a; }
+QTableView { background: #0a101b; alternate-background-color: #0e1625; gridline-color: #1b2740; border: 1px solid #22304a; selection-background-color: #2f6fd0; selection-color: #e6edf8; }
 QHeaderView::section { background: #16203200; background-color: #162032; border: 0; border-right: 1px solid #22304a; padding: 5px; font-weight: 600; }
 QTabBar::tab { background: #131b2a; padding: 6px 12px; } QTabBar::tab:selected { background: #22304a; }
 QStatusBar { background: #131b2a; } QStatusBar::item { border: 0; }
@@ -14414,6 +14714,7 @@ class Fenetre(QMainWindow):
         self._voeu = None
         self.eph_lignes = []
         self.neocp_attend = self.trajets_attendent = False
+        self.fin_anim = None                                   # instant où s'arrête toute seule l'animation d'un phénomène
         self.t_neo, self.neo_lit = None, False                 # dernière lecture de la NEOCP ; lecture en cours
         self.trajets = {}                                      # clic droit : trajets sur deux heures
         self.nets, self.scout, self.en_cours = {}, {}, set()   # noms préparés pour la recherche ; NEOCP déjà lue ; téléchargements
@@ -14605,6 +14906,8 @@ class Fenetre(QMainWindow):
         v = QVBoxLayout(w)
         v.setContentsMargins(8, 4, 8, 8)
 
+        self.coches = {}
+
         def groupe(t):
             g = QGroupBox(t)
             l = QGridLayout(g)
@@ -14623,6 +14926,7 @@ class Fenetre(QMainWindow):
                     self._relance()
                 self.vue.update()
             x.toggled.connect(ch)
+            self.coches[k] = x
             if k == "c_cadre":
                 self.b_cadre = x
             l.addWidget(x, r, c, 1, 1 if lim or c else 2)
@@ -14825,6 +15129,11 @@ class Fenetre(QMainWindow):
         self.b_ann.clicked.connect(lambda: self._anneaux())
         self.b_ann.hide()
         v.addWidget(self.b_ann)
+        self.b_phe = QPushButton("Phénomènes mutuels (phému)…")
+        self.b_phe.setToolTip("Quand un satellite passe devant un autre, ou dans son ombre : la liste, et de quoi les revoir sur la carte")
+        self.b_phe.clicked.connect(lambda: self._phemu(self._systeme(self.sel)))
+        self.b_phe.hide()
+        v.addWidget(self.b_phe)
         self.l_liste = QLabel("Autres objets à cet endroit")
         v.addWidget(self.l_liste)
         self.liste = QListWidget()
@@ -14850,6 +15159,19 @@ class Fenetre(QMainWindow):
         t.horizontalHeader().setStretchLastSection(True)
         t.verticalHeader().setDefaultSectionSize(23)
         return t
+
+    @staticmethod
+    def _bloque(t):
+        """avant de remplir un tableau : le tri et la largeur des colonnes attendent, sinon ils seraient refaits à chaque case."""
+        t.setSortingEnabled(False)
+        t.horizontalHeader().setSectionResizeMode(QHeaderView.Fixed)
+
+    @staticmethod
+    def _debloque(t):
+        h = t.horizontalHeader()
+        h.setSectionResizeMode(QHeaderView.ResizeToContents)
+        h.setStretchLastSection(True)
+        t.setSortingEnabled(True)
 
     COL_EPH = ["Date TU", "AD J2000", "Déc J2000", "Mag", "Distance (au)", "Soleil (au)", '″/min', "Angle °", "Hauteur °", "Azimut °", "Soleil °", "Lune °",
                "Écart JPL ″"]
@@ -14972,6 +15294,7 @@ class Fenetre(QMainWindow):
         v.addWidget(self.t_cand)
         self.onglets.addTab(w, "Mes candidats")
         self.onglets.addTab(self._onglet_champs(), "Champs")
+        self.onglets.addTab(self._onglet_phemu(), "Phénomènes mutuels")
         d.setWidget(self.onglets)
         self.addDockWidget(Qt.BottomDockWidgetArea, d)
         d.hide()
@@ -15058,7 +15381,11 @@ class Fenetre(QMainWindow):
                 self._demande()
         elif self.sens:
             self.utc += self.sens * self.c_vit.currentData() * min(dt, .3) / 86400
-            if not self.occupe:
+            if self.fin_anim is not None and self.utc >= self.fin_anim:
+                self.utc = self.fin_anim
+                self._fige()
+                self._demande()
+            elif not self.occupe:
                 self._demande()
         if self.cible.dernier and int(t * 2) != getattr(self, "_t2", 0):
             self._t2 = int(t * 2)
@@ -15102,6 +15429,7 @@ class Fenetre(QMainWindow):
     def _fige(self):
         self.direct = False
         self.sens = 0
+        self.fin_anim = None
         for b in (self.b_direct, self.b_ar, self.b_av):
             b.setChecked(False)
 
@@ -15262,6 +15590,7 @@ class Fenetre(QMainWindow):
         for b in self.bo.values():
             b.setEnabled(False)
         self.b_ann.hide()
+        self.b_phe.hide()
         self.l_obj.setText("Clique sur un objet de la carte.")
         self.vue.update()
 
@@ -15382,6 +15711,7 @@ class Fenetre(QMainWindow):
         for k, b in self.bo.items():
             b.setEnabled(True)
         self.b_ann.setVisible(c.nom == "Saturne" and c.genre == "pla")
+        self.b_phe.setVisible(self._systeme(c) is not None)
         self.bo["nuit"].setEnabled(c.mobile)
         self.bo["eph"].setEnabled(c.mobile)
         self.bo["jpl"].setEnabled(c.genre in ("ast", "com"))
@@ -15451,6 +15781,8 @@ class Fenetre(QMainWindow):
             x = i["sep"]
             L.append((f"Écart à {i['planete']}", (f"{fr(x, 1)}″" if x < 120 else f"{fr(x / 60, 1)}′") + f" vers {i['pa_pl']:.0f}°"))
             L.append(("Situation", i["situation"]))
+            if i.get("perdu") is not None:
+                L.append(("Lumière perdue", pourcent(i["perdu"])))
         if c.genre == "pla":                                   # ce qui se passe en ce moment chez ses satellites
             for m in (self.vue.res or {}).get("lunes", []):
                 if m["planete"] == c.nom and LUNES[m["code"]][3] > 150 and lune_situation(m) != "visible":
@@ -15481,7 +15813,7 @@ class Fenetre(QMainWindow):
         self.l_obj.setText(f"<b style='font-size:16px'>{html.escape(c.nom)}</b><br><span style='color:{c1}'>{html.escape(t)}</span><table cellspacing=3>" +
                            "".join(f"<tr><td style='color:{c2}; padding-right:8px'>{a}</td><td>{html.escape(str(b))}</td></tr>" for a, b in L) + "</table>")
         self.vue.fiche = (c.nom, t, [x for x in L if x[0] in ("AD (J2000)", "Déc (J2000)", "Hauteur, azimut", "Magnitude", "Mouvement", "Distance",
-                                                                "Zone possible (90 %)", "Incertitude 3σ", "Situation",
+                                                                "Zone possible (90 %)", "Incertitude 3σ", "Situation", "Lumière perdue",
                                                                 "Lever", "Méridien", "Culmination", "Coucher", "Lever, coucher",
                                                                 "Diamètre apparent")
                                                  or x[0].startswith("Écart à") or x[0] in {v[0] for v in LUNES.values()}])
@@ -15531,6 +15863,8 @@ class Fenetre(QMainWindow):
                 m.addAction(f"Trajet sur 2 heures : {c.nom}", lambda c=c: self._trajet_2h(c))
         if any(c.nom == "Saturne" and c.genre == "pla" for c in mob):
             m.addAction("Anneaux au fil des années…", self._anneaux)
+        for ip in sorted({self._systeme(c) for c in mob} - {None}):
+            m.addAction(f"Phénomènes mutuels des satellites {DE_PLANETE[ip]}…", lambda ip=ip: self._phemu(ip))
         if len(self.trajets) > 1 or self.trajets and not any(c.cle() in self.trajets for c in mob[:3]):
             m.addAction("Effacer tous les trajets", self._efface_trajets)
         if m.actions():
@@ -15662,6 +15996,7 @@ class Fenetre(QMainWindow):
         i = (self.vue.res or {}).get("info")
         if i and i["cible"] is self.sel:
             self._montre(i)
+        self._phe_remplit()                                    # les lignes grises changent de couleur
         self.vue.update()
 
     # -- recherche -----------------------------------------------------------------------------------------
@@ -15804,6 +16139,216 @@ class Fenetre(QMainWindow):
         montre()
         self.d_ann = d
         d.show()
+
+    # -- phénomènes mutuels des satellites (phému) --------------------------------------------------------------
+    COL_PHE = ["Date", "Début TU", "Maximum", "Fin", "Phénomène", "Durée", "Lumière perdue", "Écart au bord", "Hauteur", "Ciel", "Remarque"]
+
+    def _onglet_phemu(self):
+        self.phe = {"c": None, "cle": None, "l": [], "saisons": (None, None), "tache": None}      # c : la liste va de 45 jours avant à 135 jours après (jours TDB)
+        w = QWidget()
+        w.setObjectName("fond")
+        v = QVBoxLayout(w)
+        h = QHBoxLayout()
+        h.addWidget(QLabel("Satellites de"))
+        self.c_phe = QComboBox()
+        for ip in MUTUELS:
+            self.c_phe.addItem(NOMS_CORPS[ip], ip)
+        self.c_phe.currentIndexChanged.connect(lambda _: self._phe_cherche())
+        h.addWidget(self.c_phe)
+        self.b_phes = []
+        for s in (0, 1):
+            x = QPushButton()
+            x.clicked.connect(lambda _=0, s=s: self._phe_cherche(self._phe_suite(s)[1]))
+            self.b_phes.append(x)
+            h.addWidget(x)
+        self.k_phe = QCheckBox("Visibles d'ici")
+        self.k_phe.setChecked(self.rg.get("phe_vus", True))
+        self.k_phe.setToolTip("De nuit, la planète au-dessus de la hauteur minimale des Réglages, et le satellite ni caché ni éteint par sa planète")
+        self.k_phe.toggled.connect(lambda z: (self.rg.met("phe_vus", bool(z)), self._phe_remplit()))
+        h.addWidget(self.k_phe)
+        h.addStretch(1)
+        for t, tip, a in (("Voir le maximum", "La carte va au milieu du phénomène, assez près pour voir les deux disques (ou double-clic)", False),
+                          ("▶ Animer", "Rejoue le phénomène depuis son début, une minute par seconde, et s'arrête à la fin", True)):
+            x = QPushButton(t)
+            x.setToolTip(tip)
+            x.clicked.connect(lambda _=0, a=a: self._phe_va(a))
+            h.addWidget(x)
+        x.setObjectName("fort")
+        v.addLayout(h)
+        self.l_phe = QLabel("")
+        self.l_phe.setTextFormat(Qt.PlainText)
+        self.l_phe.setWordWrap(True)
+        v.addWidget(self.l_phe)
+        self.t_phe = self._table(self.COL_PHE)
+        self.t_phe.setSelectionMode(QTableWidget.SingleSelection)
+        self.t_phe.horizontalHeader().setSortIndicator(0, Qt.AscendingOrder)
+        for j, tip in ((1, "Heures vues de la Terre : le trajet de la lumière est compris"),
+                       (6, "Part de sa lumière que perd, au plus fort, le satellite éclipsé ou occulté.\nPour une occultation, on mesure la somme des deux satellites : la baisse paraît plus faible."),
+                       (7, "Distance entre le satellite et le bord de la planète : trop près, elle éblouit"), (8, "Hauteur de la planète au maximum du phénomène")):
+            self.t_phe.horizontalHeaderItem(j).setToolTip(tip)
+        self.t_phe.cellDoubleClicked.connect(lambda r, c: self._phe_va())
+        v.addWidget(self.t_phe)
+        self._phe_boutons()
+        return w
+
+    @staticmethod
+    def _systeme(c):
+        """planète dont les satellites peuvent se cacher entre eux, si c est l'une d'elles ou l'un d'eux ; sinon None."""
+        ip = None if c is None else LUNES[c.idx][2] if c.genre == "satn" else NOMS_CORPS.index(c.nom) if c.genre == "pla" and c.nom in NOMS_CORPS else None
+        return ip if ip in MUTUELS else None
+
+    def _phemu(self, ip):
+        """montre la liste pour les satellites de la planète ip, autour de la date de la carte."""
+        self.c_phe.blockSignals(True)
+        self.c_phe.setCurrentIndex(max(0, self.c_phe.findData(ip)))
+        self.c_phe.blockSignals(False)
+        self.phe["c"] = self.phe["c"] or 0.0                   # la recherche part d'ici, pas du changement d'onglet
+        self.d_bas.show()
+        self.onglets.setCurrentIndex(4)
+        self._etat_bas()
+        self._phe_ouvre()
+
+    def _phe_cle(self):
+        """ce dont dépend la liste, en plus de la date."""
+        return self.c_phe.currentData(), self.rg.site.code, self.rg.site.lat, self.rg.site.lon, self.rg.get("haut_min", 15.0)
+
+    def _phe_ouvre(self):
+        """cherche, sauf si la liste affichée convient déjà."""
+        c = self.phe["c"]
+        if self.phe["tache"] is None and (self.phe["cle"] != self._phe_cle() or not c or not -Lunes.AVANT <= self.utc - c <= Lunes.APRES):
+            self._phe_cherche()
+
+    def _phe_suite(self, s):
+        """où mène le bouton de gauche (s = 0) ou de droite (s = 1) -> (texte, date à donner à _phe_cherche). Hors saison : la saison voisine."""
+        c, z = self.phe["c"] or 0.0, self.phe["saisons"][s]
+        if not self.phe["l"] and z is not None:
+            t = f"Saison de {date_utc(z).year}"
+            c = z - (Lunes.APRES - Lunes.AVANT) / 2
+        else:
+            t = "Six mois après" if s else "Six mois avant"
+            c += (Lunes.AVANT + Lunes.APRES) * (1 if s else -1)
+        return f"{t}  ▶" if s else f"◀  {t}", c
+
+    def _phe_boutons(self):
+        libre = self.phe["tache"] is None
+        for s, b in enumerate(self.b_phes):
+            b.setText(self._phe_suite(s)[0])
+            b.setEnabled(libre and bool(self.phe["c"]))
+        self.c_phe.setEnabled(libre)
+
+    def _phe_cherche(self, c=None):
+        """cherche les phénomènes de 45 jours avant à 135 jours après l'instant c (sinon la date de la carte), positions du JPL comprises."""
+        if self.phe["tache"] is not None:
+            return
+        if self.mot.eph is None:
+            self.phe["c"] = None
+            return self._message("Le moteur de calcul démarre encore")
+        ip, cle, lunes, eph, rg = self.c_phe.currentData(), self._phe_cle(), self.mot.lunes, self.mot.eph, self.rg
+        c = float(math.floor(utc_vers_tdb(self.utc) if c is None else c))         # jours entiers, comme les blocs de positions
+        a, b, codes = c - Lunes.AVANT, c + Lunes.APRES, (CENTRE_DE[ip], *MUTUELS[ip])
+
+        def f(t):
+            erreur, x = "", lunes.trou(a, b, codes)
+            try:
+                while x is not None:                           # chaque demande couvre les six mois qui suivent le premier manque
+                    _, e = lunes.telecharge(x + Lunes.AVANT, lambda i, n, nom: t.prog.emit(f"Positions du JPL : {nom}, {i + 1}/{n}", i / n), codes=codes)
+                    erreur = erreur or " ".join(e[:1])
+                    avant, x = x, lunes.trou(a, b, codes)
+                    if x is not None and x <= avant:
+                        break
+            except (OSError, ValueError) as e:                 # sans internet : on cherche avec ce qui est déjà là
+                erreur = str(getattr(e, "reason", e))
+            m = Mutuels(eph, lunes, ip, a, b)
+            l = m.cherche(lambda p: t.prog.emit(f"Phénomènes mutuels des satellites {DE_PLANETE[ip]}…", p))
+            l = m.du_site(l, rg.site, rg.get("dut1", 0.0), rg.get("haut_min", 15.0), rg.horizon)
+            return l, saison_mutuels(eph, ip, c), erreur, x
+
+        def fini(res):
+            self.phe.update(c=c, cle=cle, l=res[0], saisons=res[1], erreur=res[2], manque=res[3], tache=None)
+            self._avance("", 1)
+            self._phe_boutons()
+            self.t_phe.setRowCount(0)                          # nouvelle liste : la ligne choisie de l'ancienne ne compte plus
+            self._phe_remplit()
+            self._relance()                                    # la carte profite des positions qui viennent d'arriver
+            if cle != self._phe_cle():                         # autre planète ou autre lieu demandé pendant la recherche
+                self._phe_cherche()
+
+        def rate(e):
+            self.phe.update(c=self.phe["c"] or None, tache=None)
+            self._avance("", 1)
+            self.l_phe.setText(f"Recherche impossible : {e}")
+            self._phe_boutons()
+        self.l_phe.setText("Recherche en cours…")
+        self.phe["tache"] = Tache(f, fini, rate, self._avance)
+        self._phe_boutons()
+
+    def _phe_remplit(self):
+        """remplit le tableau. La ligne choisie le reste ; sinon, c'est le premier phénomène pas encore fini à la date de la carte."""
+        p, t = self.phe, self.t_phe
+        it = t.item(t.currentRow(), 0)
+        garde = None if it is None else it.data(Qt.UserRole)
+        if not p["c"] or p["cle"] is None:
+            return
+        vus = [k for k, e in enumerate(p["l"]) if e["vu"]]
+        l = vus if self.k_phe.isChecked() else range(len(p["l"]))
+        periode = f"du {date_utc(p['c'] - Lunes.AVANT):%d/%m/%Y} au {date_utc(p['c'] + Lunes.APRES):%d/%m/%Y}"
+        if p["l"]:
+            n = len(p["l"])
+            x = f"{n} phénomène{'s' if n > 1 else ''} {periode}, dont {len(vus) or 'aucun'} visible{'s' if len(vus) > 1 else ''} d'ici. Double-clic : voir sur la carte."
+        elif p["manque"] is not None:
+            x = f"Rien trouvé {periode}."
+        else:
+            x = f"Aucun phénomène {periode}. Il n'y en a que pendant une saison de quelques mois, quand le Soleil et la Terre passent dans le plan des satellites"
+            s = [f"{m} autour du {date_utc(z):%d/%m/%Y}" for m, z in zip(("la dernière", "la prochaine"), p["saisons"]) if z is not None]
+            x += (" : " + ", ".join(s) if s else "") + "."
+        if p["manque"] is not None:
+            x += f" Il manque les positions du JPL à partir du {date_utc(p['manque']):%d/%m/%Y}" + (f" ({p['erreur']})" if p["erreur"] else "") + "."
+        elif p["erreur"]:
+            x += f" Un satellite n'a pas de position : {p['erreur']}."
+        self.l_phe.setText(x)
+        self._bloque(t)
+        t.setRowCount(len(l))
+        choix = None
+        for r, k in enumerate(l):
+            e = p["l"][k]
+            hms = [f"{date_utc(e[u] + .5 / 86400):%H:%M:%S}" for u in ("u1", "um", "u2")]
+            ciel = "nuit" if e["hs"] < -12 else "crépuscule" if e["hs"] < -.8 else "jour"
+            for j, (x, z) in enumerate(((f"{date_utc(e['um']):%d/%m/%Y}", e["um"]), (hms[0], e["u1"]), (hms[1], e["um"]), (hms[2], e["u2"]),
+                                        (f"{LUNES[e['x']][0]} {'éclipse' if e['g'] == 'E' else 'occulte'} {LUNES[e['y']][0]}", None),
+                                        (f"{fr((e['u2'] - e['u1']) * 1440, 1)} min", e["u2"] - e["u1"]), (pourcent(e["perte"]), e["perte"]),
+                                        (f"{max(e['bord'], 0):.0f}″" if e["bord"] > 0 or not e["mot"] else "devant" if e["devant"] else "derrière", e["bord"]), (f"{e['h']:.0f}°", e["h"]), (ciel, e["hs"]), (e["mot"], None))):
+                it = Case(x, z)
+                if not e["vu"]:
+                    it.setForeground(self.vue._coul("#6f7d95"))
+                if j == 0:
+                    it.setData(Qt.UserRole, k)
+                    if k == garde or choix is None and garde is None and e["u2"] >= self.utc:
+                        choix = it
+                t.setItem(r, j, it)
+        self._debloque(t)
+        if choix is not None:
+            t.setCurrentItem(choix)
+            t.scrollToItem(choix, QTableWidget.PositionAtTop)
+
+    def _phe_va(self, anime=False):
+        """amène la carte au maximum du phénomène choisi, ou le rejoue depuis son début."""
+        it = self.t_phe.item(self.t_phe.currentRow(), 0)
+        if it is None:
+            return self._message("Choisis d'abord un phénomène dans la liste")
+        e = self.phe["l"][it.data(Qt.UserRole)]
+        for k in ("c_pla", "c_satn"):
+            self.coches[k].setChecked(True)
+        self._fige()
+        self.utc = e["u1"] - 1 / 1440 if anime else e["um"]
+        if anime and not self.rg.get("suivre", False):         # sinon le satellite sortirait aussitôt de l'écran
+            self.rg.met("suivre", True)
+            self.bo["suivre"].setChecked(True)
+        self._choisit(Cible("satn", LUNES[e["y"]][0], e["y"]), True, max(Vue.CHAMP_MIN, 5 * e["diam"]))
+        if anime:
+            self.c_vit.setCurrentIndex(self.c_vit.findData(60))
+            self._anime(1)
+            self.fin_anim = e["u2"] + 1 / 1440
+        self._demande()
 
     # -- trajet sur les deux prochaines heures ----------------------------------------------------------------
     def _trajet_2h(self, c):
@@ -16097,6 +16642,8 @@ class Fenetre(QMainWindow):
         self.b_neo.setChecked(o and self.onglets.currentIndex() == 1)
         self.b_mes.setChecked(o and self.onglets.currentIndex() == 2)
         self.b_cha.setChecked(o and self.onglets.currentIndex() == 3)
+        if o and self.onglets.currentIndex() == 4 and self.phe["c"] is None:
+            QTimer.singleShot(0, self._phe_ouvre)              # onglet ouvert pour la première fois
 
     def _neocp(self):
         self.d_bas.show()
@@ -16164,7 +16711,7 @@ class Fenetre(QMainWindow):
     def _table_neocp(self):
         """remplit le tableau, puis applique les filtres."""
         t = self.t_neocp
-        t.setSortingEnabled(False)
+        self._bloque(t)
         t.setRowCount(len(self.neocp))
         for r, n in enumerate(self.neocp):
             for c in range(len(self.COL_NEOCP)):
@@ -16177,7 +16724,7 @@ class Fenetre(QMainWindow):
         R, t = self.vue.res or {}, self.t_neocp
         vis = R.get("nuages_vis", {})
         pos = {x[0]: x for x in R.get("nuages_nom", [])}
-        t.setSortingEnabled(False)
+        self._bloque(t)
         ici = self.maintenant()
         actif = {k: c.isChecked() for k, (c, x) in self.filtres.items()}
         lim = {k: x.value() for k, (c, x) in self.filtres.items()}
@@ -16216,7 +16763,7 @@ class Fenetre(QMainWindow):
             t.setRowHidden(r, not garde)
             if not garde:
                 caches.add(n)
-        t.setSortingEnabled(True)
+        self._debloque(t)
         n = t.rowCount()
         self.l_neocp.setText(f"<b>{n - len(caches)}</b> gardé{'s' if n - len(caches) > 1 else ''} sur {n}" if n else "")
         change = caches != set(self.vue.caches)
@@ -16317,7 +16864,7 @@ class Fenetre(QMainWindow):
     def _liste_cand(self):
         l = [(n, x["nominal"]) for n, x in self.mot.nuages.items() if x["type"] == "cand"]
         t = self.t_cand
-        t.setSortingEnabled(False)
+        self._bloque(t)
         t.setRowCount(len(l))
         for r, (n, o) in enumerate(l):
             P, V = self.mot.eph.pv(o.ep)
@@ -16328,7 +16875,7 @@ class Fenetre(QMainWindow):
                                         (fr(e["q"], 3), e["q"]), (fr(e["e"], 3), e["e"]), (fr(e["i"], 1), e["i"]), (fr(o.H, 1), o.H), (fr(d, 4), d),
                                         ("distance connue à 10 % près" if o.contrainte else "distance incertaine, voir le nuage", 0))):
                 t.setItem(r, j, Case(s, v))
-        t.setSortingEnabled(True)
+        self._debloque(t)
 
     def _retire_cand(self):
         self.mot.met_nuages(retire={self.t_cand.item(r, 0).text() for r in {i.row() for i in self.t_cand.selectedItems()}})
@@ -16462,7 +17009,7 @@ class Fenetre(QMainWindow):
         l = r["champs"]
         self.vue.champs = l
         t = self.t_champs
-        t.setSortingEnabled(False)
+        self._bloque(t)
         t.setRowCount(len(l))
         hm = lambda u: ("jamais", 1e9) if u is None else (f"{date_utc(u + 30 / 86400):%H:%M}", u)
         for k, c in enumerate(l):
@@ -16476,7 +17023,7 @@ class Fenetre(QMainWindow):
                 it = Case(s, x)
                 it.setData(Qt.UserRole, k)
                 t.setItem(k, j, it)
-        t.setSortingEnabled(True)
+        self._debloque(t)
         t.sortItems(0)
         self._dit_champs()
         self.vue.update()
@@ -16515,7 +17062,7 @@ class Fenetre(QMainWindow):
         c = self.champs["champs"][k]
         self.vue.champ_sel = k
         t = self.t_objs
-        t.setSortingEnabled(False)
+        self._bloque(t)
         t.setRowCount(len(c["objs"]))
         for r, o in enumerate(c["objs"]):
             coul = "neo" if o["neo"] else "com" if o["genre"] == "com" else "neocp" if o["genre"] in ("neocp", "cand") else None
@@ -16528,7 +17075,7 @@ class Fenetre(QMainWindow):
                 if j == 5:
                     it.setToolTip("Reste dans le champ pendant toute la période utile" if o["reste"] else "Quitte le champ pendant la période utile")
                 t.setItem(r, j, it)
-        t.setSortingEnabled(True)
+        self._debloque(t)
         t.sortItems(1)
         if self.rg.get("suivre", False):
             self.rg.met("suivre", False)
@@ -16551,7 +17098,7 @@ class Fenetre(QMainWindow):
         q = self.vue.champs_nina
         q.remove(k) if k in q else q.append(k)
         t = self.t_champs
-        t.setSortingEnabled(False)
+        self._bloque(t)
         for i in range(t.rowCount()):
             n = t.item(i, 0).data(Qt.UserRole)
             it = t.item(i, 1)
@@ -16559,7 +17106,7 @@ class Fenetre(QMainWindow):
             it.val = q.index(n) if n in q else 999
             for j in range(t.columnCount()):
                 t.item(i, j).setForeground(self.vue._coul("neocp" if n in q else "#d5deeb"))
-        t.setSortingEnabled(True)
+        self._debloque(t)
         self._dit_champs()
         self.vue.update()
 
@@ -17075,6 +17622,8 @@ class Fenetre(QMainWindow):
             self._gaia()
         self._relance()
         self.vue.update()
+        if self.phe["cle"] not in (None, self._phe_cle()):     # autre lieu ou autre hauteur minimale : les phénomènes visibles d'ici changent
+            self._phe_cherche(self.phe["c"])
 
     def closeEvent(self, e):
         self.stop_champs = True

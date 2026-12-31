@@ -80,11 +80,14 @@ Elle indique la position, la hauteur, les heures de lever, de passage au méridi
 
 Pour Saturne, un bouton **Anneaux au fil des années…** montre leur inclinaison d'une année à l'autre.
 
+Pour Jupiter, Saturne, Uranus et leurs satellites, un bouton **Phénomènes mutuels (phému)…** ouvre [la liste des éclipses et des occultations entre satellites](#phénomènes-mutuels-phému).
+
 Pour un astéroïde proche de la Terre (NEO), l'orbite JPL est chargée automatiquement. La ligne **Orbite** de la fiche dit d'où viennent les calculs.
 
 ## Le clic droit
 
 - **Trajet sur 2 heures** d'un objet mobile (pratique pour voir s'il sortira du cadre) ;
+- **Phénomènes mutuels des satellites de…**, sur Jupiter, Saturne, Uranus ou un de leurs satellites ;
 - **Qu'y a-t-il ici ?** : la liste de tout ce qui se trouve à moins de 5′ ;
 - **Centrer ici** ;
 - **Prendre ce point comme cible pour NINA** ;
@@ -114,5 +117,27 @@ Pour un objet que **tu** as mesuré : charge ou colle tes mesures, au format MPC
 ### Champs
 
 Voir [Trouver des champs d'astéroïdes](05-champs.md).
+
+### Phénomènes mutuels (phému)
+
+Les satellites d'une planète passent parfois l'un devant l'autre (**occultation**), ou l'un dans l'ombre de l'autre (**éclipse**). Cela n'arrive que pendant une saison de quelques mois, quand le Soleil et la Terre passent dans le plan des satellites : tous les 6 ans environ pour Jupiter (la saison en cours va jusqu'à l'été 2027), tous les 15 ans pour Saturne (la dernière autour de mai 2025, la prochaine autour de janvier 2039), tous les 42 ans pour Uranus.
+
+![L'ombre d'Io sur Ganymède, et la liste des phénomènes](images/phemu.png)
+
+La liste couvre six mois : 45 jours avant la date de la carte, 135 jours après. **Six mois avant** et **Six mois après** passent à la suite ; hors saison, ces boutons mènent à la saison la plus proche. Les positions qui manquent sont demandées au JPL (internet nécessaire).
+
+- Un **double-clic**, ou **Voir le maximum** : la carte va au milieu du phénomène, assez près pour voir les disques et l'ombre.
+- **▶ Animer** : le phénomène se rejoue depuis son début, une minute par seconde, et s'arrête à la fin. Le bouton **Suivre** s'enclenche tout seul.
+- **Visibles d'ici** : ne garde que ce qui se passe la nuit, avec la planète au-dessus de la hauteur minimale des Réglages et un satellite ni caché ni éteint par sa planète. Décoché, le reste apparaît en gris.
+
+| Colonne | Sens |
+|---|---|
+| **Début, Maximum, Fin** | heures TU vues de la Terre : le trajet de la lumière est compris |
+| **Phénomène** | « Io éclipse Ganymède » : l'ombre d'Io passe sur Ganymède ; « Europe occulte Io » : Europe passe devant Io |
+| **Lumière perdue** | ce que perd, au plus fort, le satellite éclipsé ou occulté. Pendant une occultation, tu mesures les deux satellites ensemble : la baisse paraît plus faible |
+| **Écart au bord** | distance entre le satellite et le bord de la planète : trop près, elle éblouit |
+| **Hauteur, Ciel** | hauteur de la planète et état du ciel chez toi, au maximum |
+
+Pendant un phénomène, la fiche du satellite dit ce qui lui arrive (« éclipsé par Io ») et la lumière qu'il perd ; sa magnitude en tient compte. En champ large, son point pâlit sur la carte.
 
 [Les données →](04-donnees.md)
